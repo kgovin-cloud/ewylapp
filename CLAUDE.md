@@ -50,6 +50,9 @@ users/{ownerUid}/activities/{id}  { name, points, created }                 # qu
 users/{ownerUid}/rewards/{id}     { name, points, icon, notFor: [kidIds], created }   # the reward store
 users/{ownerUid}/tx/{id}          { kidId, kind: 'earn'|'spend', points, label, note, date: 'YYYY-MM-DD', created }
 users/{ownerUid}/themes/{id}      { text, created }                         # themes for AI ideas
+users/{ownerUid}/tasks/{id}       { kidId, title, points, note, due, repeat, done, created, doneAt }  # given by a parent
+users/{ownerUid}/requests/{id}    { kidId, taskId?, label, points, note, date, status: 'pending'|'approved'|'declined',
+                                    created, decidedAt, txId }              # work a kid says is done
 kidLogins/{kid auth uid}          { ownerUid, kidId, username }             # links a kid login to its data
 ```
 
@@ -60,13 +63,23 @@ kidLogins/{kid auth uid}          { ownerUid, kidId, username }             # li
   (`members`). At sign-in `findFamily` queries `users` where `members` array-contains the email; the owner uid
   is cached per device in localStorage.
 - **Rules summary:** parents (owner or verified-email member) read/write the whole tree; only the owner changes
-  `members`. A kid can read the settings doc, their own kid doc, their own tx (query by `kidId`) and rewards,
-  and can update only `goalId` on their kid doc. Themes and activities are parents only.
+  `members`. A kid can read the settings doc, their own kid doc, their own tx, tasks and requests (queries by
+  `kidId`), rewards and activities, and can update only `goalId` on their kid doc. Kids create pending
+  requests for themselves (points 0-1000; for a task, its points must equal the task's) and delete their own
+  while pending. Only parents approve: that writes an earn tx and marks the request approved (and a one-time
+  task done) in one batch. Themes are parents only.
+- `tasks` is in `COLLS` (backed up and restored); `requests` is not (cleared on restore/erase). Parents
+  listen only to pending requests. A request's `points` of 0 means the kid left it for the parent to choose.
 
 ## Features
 
 - Header: rate badge, sync pill (Synced/Saving/Offline). Kid switcher with balances (parents). Bottom nav:
   Home, Rewards, History, Settings ("Me" for kids).
+- Tasks and approvals: parents give a kid a task with points (optional due date, details, 🔁 repeat, can send
+  to several kids). Kids tap "I did it!" on a task, or log other work in "✅ I did something!" (no points;
+  a matching quick activity's points go along as a hint). Parents see a family-wide "Waiting for approval"
+  card at the top of Home (Approve / Give points / decline / tap to change points); badges on kid tabs and
+  the Home nav show waiting counts. Kids see "My requests" with status for 14 days.
 - Home: wallet card (balance, ₹, this month, goal progress), inline Award form for parents (suggestions from
   quick activities and past entries, presets, note, date), "What you can get" card (affordable rewards for this
   kid plus "Next up"), recent activity.

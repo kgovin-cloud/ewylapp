@@ -24,10 +24,12 @@ const AI_MODEL = 'gemini-4-hydrogen';
 //   users/{uid}/rewards/{id}          { name, points, icon, created }
 //   users/{uid}/tx/{id}               { kidId, kind: 'earn'|'spend', points, label, note, date, created }
 //   users/{uid}/themes/{id}           { text, created }   themes for AI reward ideas (parents only)
+//   users/{uid}/requests/{id}         { kidId, label, points, note, date, status: 'pending'|'approved'|'declined',
+//                                       created, decidedAt, txId }   tasks a kid logged, waiting for a parent
 //   kidLogins/{kid's auth uid}        { ownerUid, kidId, username }   links a kid's login to their data
 // Parents sign in with Google. Kids sign in with a username and password that a parent creates;
 // Firebase needs an email, so the username becomes username@KID_DOMAIN behind the scenes.
-const COLLS = ['kids', 'activities', 'rewards', 'tx', 'themes'];
+const COLLS = ['kids', 'activities', 'rewards', 'tx', 'themes', 'tasks'];
 const KID_DOMAIN = '@kids.ewylapp.web.app';
 const DAY = 24 * 60 * 60 * 1000;
 const PRESETS = [1, 2, 5, 10, 20, 50];
@@ -92,6 +94,31 @@ const clean = {
     birthYear: Number(k.birthYear) > 1900 ? Math.round(Number(k.birthYear)) : 0, interests: str(k.interests),
     goalId: str(k.goalId), username: str(k.username), loginUid: str(k.loginUid), created: Number(k.created) || 0 }),
   themes: t => ({ id: str(t.id) || uid(), text: str(t.text) || '(empty)', created: Number(t.created) || 0 }),
+  requests: r => ({
+    id: str(r.id) || uid(),
+    kidId: str(r.kidId),
+    label: str(r.label) || '(no description)',
+    points: Math.max(0, Math.round(Number(r.points)) || 0), // 0 = the kid left it for a parent to decide
+    note: str(r.note),
+    date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : today(),
+    status: ['approved', 'declined'].includes(r.status) ? r.status : 'pending',
+    taskId: str(r.taskId),
+    created: Number(r.created) || 0,
+    decidedAt: Number(r.decidedAt) || 0,
+  }),
+  // A task a parent gives one kid. Repeating tasks stay open after each approval; others are then done.
+  tasks: t => ({
+    id: str(t.id) || uid(),
+    kidId: str(t.kidId),
+    title: str(t.title) || '(no title)',
+    points: whole(t.points),
+    note: str(t.note),
+    due: /^\d{4}-\d{2}-\d{2}$/.test(t.due) ? t.due : '',
+    repeat: t.repeat === true,
+    done: t.done === true,
+    created: Number(t.created) || 0,
+    doneAt: Number(t.doneAt) || 0,
+  }),
   activities: a => ({ id: str(a.id) || uid(), name: str(a.name) || '(no name)', points: whole(a.points),
     created: Number(a.created) || 0 }),
   // notFor: ids of kids this reward is not suggested to. Empty means every kid, including kids added later.
@@ -131,7 +158,7 @@ function defaultItems() {
 }
 
 const emptyDb = () => ({
-  rate: 10, members: [], ownerEmail: '', kids: [], activities: [], rewards: [], tx: [], themes: [],
+  rate: 10, members: [], ownerEmail: '', kids: [], activities: [], rewards: [], tx: [], themes: [], tasks: [], requests: [],
 });
 
 // ---------- Firebase
@@ -237,7 +264,7 @@ function stopSync() {
 function startSync(owner, kidId) {
   stopSync();
   ownerUid = owner;
-  const colls = kidId ? ['kids', 'rewards', 'tx'] : COLLS;
+  const colls = kidId ? ['kids', 'rewards', 'tx', 'activities', 'tasks', 'requests'] : [...COLLS, 'requests'];
   const waiting = new Set(['settings', ...colls]);
   const arrived = key => {
     waiting.delete(key);
@@ -264,7 +291,8 @@ function startSync(owner, kidId) {
     // Only the sync status changed: update the pill without redrawing the page.
     if (!waiting.has(c) && !snap.docChanges().length) return updateChrome();
     db[c] = snap.docs.map(d => clean[c]({ ...d.data(), id: d.id }));
-    if (c !== 'tx') db[c].sort((a, b) => a.created - b.created);
+    if (c === 'requests') db[c].sort((a, b) => b.created - a.created);
+    else if (c !== 'tx') db[c].sort((a, b) => a.created - b.created);
     arrived(c);
   }, onSyncError));
 
@@ -276,8 +304,13 @@ function startSync(owner, kidId) {
     }, onSyncError));
     listen('rewards', collection(userDoc(), 'rewards'));
     listen('tx', query(collection(userDoc(), 'tx'), where('kidId', '==', kidId)));
+    listen('activities', collection(userDoc(), 'activities'));
+    listen('requests', query(collection(userDoc(), 'requests'), where('kidId', '==', kidId)));
+    listen('tasks', query(collection(userDoc(), 'tasks'), where('kidId', '==', kidId)));
   } else {
     for (const c of COLLS) listen(c, collection(userDoc(), c));
+    // Parents only need the requests still waiting for a decision.
+    listen('requests', query(collection(userDoc(), 'requests'), where('status', '==', 'pending')));
   }
 }
 
@@ -595,6 +628,8 @@ function deleteKid(kid) {
     b => b.delete(itemRef('kids', kid.id)),
     ...(kid.loginUid ? [b => b.delete(loginRef(kid.loginUid))] : []),
     ...kidTx(kid.id).map(t => b => b.delete(itemRef('tx', t.id))),
+    ...db.tasks.filter(t => t.kidId === kid.id).map(t => b => b.delete(itemRef('tasks', t.id))),
+    ...waitingFor(kid.id).map(r => b => b.delete(itemRef('requests', r.id))),
   ]);
 }
 
@@ -999,6 +1034,7 @@ function replaceAll(data) {
     for (const x of db[c]) if (!keep.has(x.id)) ops.push(b => b.delete(itemRef(c, x.id)));
     if (data) for (const x of data[c]) ops.push(b => b.set(itemRef(c, x.id), withoutId(x)));
   }
+  for (const r of db.requests) ops.push(b => b.delete(itemRef('requests', r.id)));
   ops.push(b => b.set(userDoc(), { rate: data ? data.rate : 10 }, { merge: true }));
   return runBatch(ops);
 }
@@ -1035,6 +1071,16 @@ function updateChrome(tab) {
   navEl.hidden = !signedIn;
   for (const a of navEl.querySelectorAll('a')) a.classList.toggle('active', a.dataset.tab === tab);
   navEl.querySelector('[data-tab="settings"] span:last-child').textContent = role === 'kid' ? 'Me' : 'Settings';
+  const waitingCount = isParent() ? db.requests.filter(r => r.status === 'pending').length : 0;
+  const homeLink = navEl.querySelector('[data-tab="home"]');
+  let badge = homeLink.querySelector('.badge-count');
+  if (!badge) {
+    badge = h('span', { class: 'badge-count' });
+    homeLink.append(badge);
+  }
+  badge.hidden = !waitingCount;
+  badge.textContent = waitingCount;
+  badge.title = waitingCount + ' waiting for approval';
 
   const showKids = signedIn && isParent() && tab !== 'settings' && db.kids.length > 0;
   kidTabsEl.hidden = !showKids;
@@ -1044,7 +1090,9 @@ function updateChrome(tab) {
       const b = balance(k.id);
       return h('button', { class: 'kid-tab' + (k === sel ? ' active' : ''), onclick: () => selectKid(k.id) },
         h('span', { class: 'kid-who' }, h('span', { class: 'kid-emoji' }, k.emoji), h('span', { class: 'kid-name' }, k.name)),
-        h('span', { class: 'kid-bal' }, h('b', null, pts(b)), h('small', null, rupees(b))));
+        h('span', { class: 'kid-bal' }, h('b', null, pts(b)), h('small', null, rupees(b))),
+        waitingFor(k.id).length > 0 && h('span', { class: 'kid-waiting', title: 'Waiting for approval' },
+          '🙋 ' + waitingFor(k.id).length));
     }));
   }
 }
@@ -1175,6 +1223,286 @@ function awardCard(kid) {
   return form;
 }
 
+// ---------- tasks kids log, approved by a parent
+
+const waitingFor = kidId => db.requests.filter(r => r.kidId === kidId && r.status === 'pending');
+
+function approveRequest(req, points = req.points) {
+  const txId = uid();
+  const task = req.taskId && db.tasks.find(t => t.id === req.taskId);
+  runBatch([
+    b => b.set(itemRef('tx', txId), {
+      kidId: req.kidId, kind: 'earn', label: req.label, points, note: req.note, date: req.date, created: Date.now(),
+    }),
+    b => b.set(itemRef('requests', req.id), { status: 'approved', points, txId, decidedAt: Date.now() }, { merge: true }),
+    ...(task && !task.repeat ? [b => b.set(itemRef('tasks', task.id), { done: true, doneAt: Date.now() }, { merge: true })] : []),
+  ]);
+  const kid = db.kids.find(k => k.id === req.kidId);
+  toast(`+${pts(points)} for ${kid ? kid.name : 'kid'}`, '✅');
+}
+
+function declineRequest(req) {
+  setDoc(itemRef('requests', req.id), { status: 'declined', decidedAt: Date.now() }, { merge: true })
+    .catch(onSyncError);
+  toast('Request declined', '👎');
+}
+
+function requestDialog(req) {
+  const points = h('input', { type: 'number', inputmode: 'numeric', min: 1, step: 1, required: true,
+    value: req.points || '', placeholder: 'Points', class: 'points-input' });
+  const kid = db.kids.find(k => k.id === req.kidId);
+  let dlg;
+  dlg = openDialog({
+    title: `${kid ? kid.emoji + ' ' + kid.name : 'Kid'} did a task`,
+    body: [
+      h('p', null, h('b', null, req.label)),
+      req.note && h('p', { class: 'req-note' }, req.note),
+      h('p', { class: 'muted small' }, `Done: ${fmtDate(req.date)}` +
+        (req.points ? `. Usual points for this: ${req.points}.` : '. Choose how many points it earns.')),
+      field('Points to give', h('div', { class: 'points-row' }, points,
+        h('div', { class: 'chip-scroll' }, PRESETS.map(p =>
+          h('button', { type: 'button', class: 'chip preset', onclick: () => { points.value = p; } }, `${p}`))))),
+    ],
+    submit: 'Approve',
+    extraButtons: [h('button', {
+      type: 'button', class: 'btn danger', onclick: () => { declineRequest(req); dlg.close(); },
+    }, 'Decline')],
+    onSubmit: () => {
+      const p = parseInt(points.value, 10);
+      if (!(p > 0)) return 'Points must be a whole number above 0.';
+      approveRequest(req, p);
+    },
+  });
+}
+
+// For a parent: everything any kid has finished and sent, waiting for approval. Always shown, so parents
+// know where to look; the kid being viewed comes first, other kids' items are labelled with their name.
+function pendingCard(kid) {
+  const all = db.requests.filter(r => r.status === 'pending' && db.kids.some(k => k.id === r.kidId));
+  const list = [...all.filter(r => r.kidId === kid.id), ...all.filter(r => r.kidId !== kid.id)];
+  const who = r => {
+    const k = db.kids.find(x => x.id === r.kidId);
+    return db.kids.length > 1 && k ? `${k.emoji} ${k.name}` : '';
+  };
+  return h('section', { class: 'card pending' + (list.length ? '' : ' empty') },
+    h('h2', null, list.length ? `🙋 Done, waiting for your approval (${list.length})` : '🙋 Waiting for approval'),
+    list.length ? h('div', { class: 'req-list' }, list.map(r => h('div', { class: 'req' },
+      h('button', { class: 'req-main', onclick: () => requestDialog(r), title: 'Review and choose points' },
+        h('b', null, (r.taskId ? '📋 ' : '✅ ') + r.label),
+        h('small', { class: 'muted' }, [who(r), fmtDate(r.date), r.note].filter(Boolean).join(' · '))),
+      // With known points (a task or quick activity), one tap approves; otherwise the parent picks the points first.
+      r.points > 0 && h('span', { class: 'tx-pts earn' }, '+' + pts(r.points)),
+      r.points > 0
+        ? h('button', { class: 'btn small buy', onclick: () => approveRequest(r) }, 'Approve')
+        : h('button', { class: 'btn small buy', onclick: () => requestDialog(r) }, 'Give points'),
+      h('button', {
+        class: 'btn small', title: 'Decline',
+        onclick: () => { if (confirm(`Decline "${r.label}"?`)) declineRequest(r); },
+      }, '✕'))))
+      : h('p', { class: 'muted small' },
+        'Nothing to approve. When a kid finishes a task or logs something they did, it shows up here.'));
+}
+
+// ---------- tasks a parent gives a kid, each worth set points
+
+const byDue = (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.created - b.created;
+const openTasks = kidId => db.tasks.filter(t => t.kidId === kidId && !t.done).sort(byDue);
+const taskWaiting = task => db.requests.some(r => r.taskId === task.id && r.status === 'pending');
+const isOverdue = t => t.due && t.due < today();
+const dueText = t => !t.due ? '' : isOverdue(t) ? `⚠️ Was due ${fmtDate(t.due)}`
+  : t.due === today() ? 'Due today' : `Due ${fmtDate(t.due)}`;
+
+function taskDialog(kid, task) {
+  const title = h('input', { required: true, maxlength: 80, autocomplete: 'off', list: 'task-activities',
+    placeholder: 'e.g. Finish the science project' });
+  const points = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 1000, step: 1, required: true,
+    class: 'points-input', placeholder: 'Points' });
+  const rs = h('span', { class: 'muted' });
+  const updateRs = () => {
+    const p = parseInt(points.value, 10);
+    rs.textContent = p > 0 ? `= ${rupees(p)}` : '';
+  };
+  points.addEventListener('input', updateRs);
+  const note = h('textarea', { maxlength: 200, rows: 2, placeholder: 'Details, like what "done" means (optional)' });
+  const due = h('input', { type: 'date' });
+  const repeat = h('input', { type: 'checkbox' });
+  title.value = task ? task.title : '';
+  points.value = task ? task.points : '';
+  note.value = task ? task.note : '';
+  due.value = task ? task.due : '';
+  repeat.checked = !!(task && task.repeat);
+  updateRs();
+  title.addEventListener('change', () => {
+    const a = db.activities.find(x => x.name.toLowerCase() === title.value.trim().toLowerCase());
+    if (a && !points.value) { points.value = a.points; updateRs(); }
+  });
+  // A new task can go to several kids at once (one copy each); it starts with the kid being viewed.
+  const kidChecks = task ? [] : db.kids.map(k => {
+    const box = h('input', { type: 'checkbox', value: k.id });
+    box.checked = k.id === kid.id;
+    return box;
+  });
+  let dlg;
+  dlg = openDialog({
+    title: task ? 'Edit task' : 'Give a task',
+    body: [
+      field('Task', title),
+      h('datalist', { id: 'task-activities' }, db.activities.map(a => h('option', { value: a.name }))),
+      h('div', { class: 'field' },
+        h('span', { class: 'field-head' }, h('span', null, 'Points when done'), rs),
+        h('div', { class: 'points-row' }, points,
+          h('div', { class: 'chip-scroll' }, PRESETS.map(p => h('button', {
+            type: 'button', class: 'chip preset', onclick: () => { points.value = p; updateRs(); },
+          }, `${p}`))))),
+      field('Due by (optional)', due),
+      h('label', { class: 'check solo' }, repeat, '🔁 Repeats: stays open after each approval (e.g. daily reading)'),
+      field('Details (optional)', note),
+      kidChecks.length > 1 && h('div', { class: 'field' },
+        h('span', null, 'For'),
+        h('div', { class: 'checks' }, db.kids.map((k, i) =>
+          h('label', { class: 'check' }, kidChecks[i], `${k.emoji} ${k.name}`)))),
+    ],
+    submit: task ? 'Save' : 'Send task 📋',
+    extraButtons: task ? [deleteButton(`Delete the task "${task.title}"?`, () => {
+      del('tasks', task.id);
+      toast('Task deleted', '🗑️');
+    }, () => dlg)] : [],
+    onSubmit: () => {
+      const t = title.value.trim();
+      const p = parseInt(points.value, 10);
+      if (!t) return 'Write what the task is.';
+      if (!(p >= 1 && p <= 1000)) return 'Points must be a whole number from 1 to 1000.';
+      const fields = { title: t, points: p, note: note.value.trim(), due: due.value || '', repeat: repeat.checked };
+      if (task) {
+        put('tasks', { ...task, ...fields });
+        toast('Task saved', '✅');
+        return;
+      }
+      const ids = kidChecks.length ? kidChecks.filter(b => b.checked).map(b => b.value) : [kid.id];
+      if (!ids.length) return 'Choose at least one kid.';
+      const now = Date.now();
+      runBatch(ids.map((id, i) => b => b.set(itemRef('tasks', uid()),
+        { kidId: id, ...fields, done: false, created: now + i, doneAt: 0 })));
+      toast(ids.length > 1 ? `Task sent to ${ids.length} kids` : 'Task sent', '📋');
+    },
+  });
+}
+
+function taskRow(t, actions) {
+  return h('div', { class: 'req task' + (isOverdue(t) ? ' overdue' : '') },
+    actions.main,
+    h('span', { class: 'tx-pts earn' }, '+' + pts(t.points)),
+    actions.end);
+}
+
+const taskText = (t, extra) => [
+  h('b', null, (t.repeat ? '🔁 ' : '') + t.title),
+  h('small', { class: 'muted' }, [dueText(t), extra, t.note].filter(Boolean).join(' · ')),
+];
+
+// For a parent: the open tasks given to this kid.
+function parentTasksCard(kid) {
+  const list = openTasks(kid.id);
+  return h('section', { class: 'card tasks' },
+    h('div', { class: 'card-head' },
+      h('h2', null, `📋 ${kid.name}'s tasks`),
+      h('button', { class: 'btn small buy', onclick: () => taskDialog(kid) }, '+ New task')),
+    list.length ? h('div', { class: 'req-list' }, list.map(t => taskRow(t, {
+      main: h('button', { class: 'req-main', onclick: () => taskDialog(kid, t), title: 'Edit or delete' },
+        taskText(t, taskWaiting(t) && '🙋 Says done: approve above')),
+    })))
+      : h('p', { class: 'muted small' },
+        `Give ${kid.name} a task worth points, like "Finish the science project". ` +
+        'They mark it done and you approve it.'));
+}
+
+// For a kid: tasks from a parent, each with an "I did it!" button.
+function kidTasksCard(kid) {
+  const list = openTasks(kid.id);
+  if (!list.length) return null;
+  return h('section', { class: 'card tasks' },
+    h('h2', null, '📋 Tasks for you'),
+    h('div', { class: 'req-list' }, list.map(t => taskRow(t, {
+      main: h('span', { class: 'req-main' }, taskText(t)),
+      end: taskWaiting(t) ? h('span', { class: 'muted small nowrap' }, '⏳ Waiting')
+        : h('button', { class: 'btn small buy', onclick: () => finishTaskDialog(kid, t) }, 'I did it!'),
+    }))));
+}
+
+function finishTaskDialog(kid, t) {
+  const date = h('input', { type: 'date', required: true, max: today(), value: today() });
+  const note = h('textarea', { maxlength: 200, rows: 2, placeholder: 'How did it go? (optional)' });
+  openDialog({
+    title: `Did you finish "${t.title}"?`,
+    body: [
+      h('p', { class: 'muted' }, `You get ${pts(t.points)} when a parent approves it.`),
+      field('When', date),
+      field('Note for your parent', note),
+    ],
+    submit: 'Send to a parent 🙋',
+    onSubmit: () => {
+      put('requests', {
+        id: uid(), kidId: kid.id, taskId: t.id, label: t.title, points: Math.min(t.points, 1000),
+        note: note.value.trim(), date: date.value || today(), status: 'pending', created: Date.now(),
+      });
+      toast('Sent! A parent will check it.', '🙋');
+    },
+  });
+}
+
+const REQUEST_DAYS = 14;
+const statusLabel = { pending: '⏳ Waiting', approved: '✅ Approved', declined: '❌ Not approved' };
+
+// For a kid: log a finished task for a parent to approve, and see recent requests.
+function logTaskCard(kid) {
+  // Kids describe the work; a parent decides the points. A quick activity's usual points go along as a hint.
+  const activity = h('input', { name: 'activity', 'data-keep': 'req-activity', maxlength: 80, autocomplete: 'off',
+    list: 'kid-activities', placeholder: 'What did you do?' });
+  const usual = () => db.activities.find(x => x.name.toLowerCase() === activity.value.trim().toLowerCase());
+  const form = h('form', {
+    class: 'card award',
+    onsubmit: e => {
+      e.preventDefault();
+      const label = activity.value.trim();
+      if (!label) return toast('Write what you did', '⚠️');
+      const a = usual();
+      put('requests', {
+        id: uid(), kidId: kid.id, label, points: a ? Math.min(a.points, 1000) : 0, note: form.note.value.trim(),
+        date: form.date.value || today(), status: 'pending', created: Date.now(),
+      });
+      activity.value = '';
+      form.note.value = '';
+      form.date.value = today();
+      toast('Sent! A parent will check it and give you points.', '🙋');
+    },
+  },
+  h('h2', null, '✅ I did something!'),
+  h('p', { class: 'muted small' }, 'Tell a parent what you finished. They choose the points and approve it.'),
+  field('What did you do?', activity),
+  h('datalist', { id: 'kid-activities' }, db.activities.map(a => h('option', { value: a.name }))),
+  db.activities.length > 0 && h('div', { class: 'chip-scroll' }, db.activities.map(a =>
+    h('button', { type: 'button', class: 'chip', onclick: () => { activity.value = a.name; } }, a.name))),
+  field('When', h('input', { name: 'date', 'data-keep': 'req-date', type: 'date', max: today(), value: today() })),
+  h('textarea', { name: 'note', 'data-keep': 'req-note', maxlength: 200, rows: 2,
+    placeholder: 'Tell them more: how it went, how long it took… (optional)' }),
+  h('button', { type: 'submit', class: 'btn primary wide' }, 'Send to a parent 🙋'));
+
+  const since = Date.now() - REQUEST_DAYS * DAY;
+  const recent = db.requests.filter(r => r.status === 'pending' || (r.decidedAt || r.created) >= since);
+  return [form, h('section', { class: 'card my-requests' },
+    h('h2', null, 'My requests'),
+    recent.length ? h('div', { class: 'req-list' }, recent.map(r => h('div', { class: 'req ' + r.status },
+      h('span', { class: 'req-main' },
+        h('b', null, r.label),
+        h('small', { class: 'muted' }, `${fmtDate(r.date)} · ${statusLabel[r.status]}`)),
+      r.status === 'approved' && h('span', { class: 'tx-pts earn' }, '+' + pts(r.points)),
+      r.status === 'pending' && h('button', {
+        class: 'btn small', title: 'Cancel this request',
+        onclick: () => { if (confirm(`Cancel "${r.label}"?`)) del('requests', r.id); },
+      }, 'Cancel'))))
+      : h('p', { class: 'muted' }, 'Nothing yet. Finished a task? Tell a parent above!'))];
+}
+
 const suggestedTo = (r, kid) => !r.notFor.includes(kid.id);
 
 // What this kid can buy now with their points, and the next reward to save up for.
@@ -1223,7 +1551,12 @@ function renderHome() {
   const pct = goal ? Math.max(0, Math.min(100, Math.round((b / goal.points) * 100))) : 0;
   const mine = role === 'kid';
 
-  app.append(
+  // Two wrappers: on phones they dissolve into one column (CSS order); on wide screens they are two columns.
+  const side = h('div', { class: 'col-side' },
+    mine ? [kidTasksCard(kid), logTaskCard(kid)] : [pendingCard(kid), parentTasksCard(kid), awardCard(kid)]);
+  const mainCol = h('div', { class: 'col-main' });
+  app.append(mainCol, side);
+  mainCol.append(
     h('section', { class: 'wallet' + (b < 0 ? ' negative' : '') },
       h('div', { class: 'wallet-top' },
         h('div', null,
@@ -1242,9 +1575,6 @@ function renderHome() {
         b >= goal.points && h('div', { class: 'goal-done' }, mine
           ? 'You have enough for your goal! Ask a parent. 🎉' : 'Enough points for this goal! 🎉'))
         : h('a', { class: 'goal goal-empty', href: '#/rewards' }, '🎯 Pick a goal in Rewards →')),
-    mine ? h('div', { class: 'notice' },
-      h('span', null, 'Finished something? Ask a parent to add your points. ⭐'))
-      : awardCard(kid),
     suggestCard(kid, b),
     h('section', { class: 'card recent' },
       h('div', { class: 'card-head' },

@@ -65,6 +65,34 @@ service cloud.firestore {
       match /rewards/{rewardId} {
         allow read: if isKidOf(ownerId);
       }
+      match /activities/{activityId} {
+        allow read: if isKidOf(ownerId);
+      }
+      // Tasks a parent gives a kid. A kid can only read their own; they finish one by sending a request.
+      match /tasks/{taskId} {
+        allow read: if isKidOf(ownerId) && resource.data.kidId == kidLink().kidId;
+      }
+      // A kid logs a finished task for a parent to approve. Points are only a hint (0 = parent decides);
+      // the parent sets the real points when approving. Kids can create a pending request for
+      // themselves, read their own, and cancel their own while it is still pending. Only parents approve.
+      match /requests/{reqId} {
+        allow read: if isKidOf(ownerId) && resource.data.kidId == kidLink().kidId;
+        // For a task from a parent (taskId), the task must be this kid's and the points must be the task's.
+        allow create: if isKidOf(ownerId) &&
+          request.resource.data.keys().hasOnly(['kidId', 'label', 'points', 'note', 'date', 'status', 'created', 'taskId']) &&
+          (!('taskId' in request.resource.data) || (
+            request.resource.data.taskId is string &&
+            get(/databases/$(database)/documents/users/$(ownerId)/tasks/$(request.resource.data.taskId)).data.kidId == kidLink().kidId &&
+            get(/databases/$(database)/documents/users/$(ownerId)/tasks/$(request.resource.data.taskId)).data.points == request.resource.data.points)) &&
+          request.resource.data.kidId == kidLink().kidId &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.points is int &&
+          request.resource.data.points >= 0 && request.resource.data.points <= 1000 &&
+          request.resource.data.label is string && request.resource.data.label.size() <= 80 &&
+          request.resource.data.note is string && request.resource.data.note.size() <= 200;
+        allow delete: if isKidOf(ownerId) && resource.data.kidId == kidLink().kidId &&
+          resource.data.status == 'pending';
+      }
     }
   }
 }
