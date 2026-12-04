@@ -780,3 +780,17 @@ textarea { resize: vertical; margin-bottom: 12px; font-family: inherit; }
 .nugget-q.first { margin: 2px 0 0; font-size: 1rem; }
 .nugget-explain { margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; background: #f8fafc; font-size: 0.88rem; line-height: 1.45; }
 .nugget-hint { margin: 8px 0 6px; font-size: 0.78rem; color: #92400e; }
+
+/* ---------- voice recordings */
+
+.recorder { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.btn.rec { font-weight: 800; }
+.btn.rec.on { background: #dc2626; border-color: #dc2626; color: #fff; animation: pulse 1.2s ease-in-out infinite; }
+.rec-status { margin: 0; }
+.rec-player { width: 100%; height: 40px; }
+.btn.play { display: inline-flex; align-items: center; flex-shrink: 0; white-space: nowrap; }
+.btn.play.loading { opacity: 0.5; }
+.tx-main .btn.play { align-self: flex-start; margin-top: 4px; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0.2); } }
+.nugget-more { margin-top: 10px; padding-top: 12px; border-top: 1px dashed #fde68a; text-align: center; }
+.nugget-more p { margin: 0 0 8px; font-weight: 700; }

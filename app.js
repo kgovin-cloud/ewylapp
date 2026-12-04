@@ -124,6 +124,7 @@ const clean = {
     date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : today(),
     status: ['approved', 'declined'].includes(r.status) ? r.status : 'pending',
     taskId: str(r.taskId),
+    recordingId: str(r.recordingId),
     created: Number(r.created) || 0,
     decidedAt: Number(r.decidedAt) || 0,
   }),
@@ -136,6 +137,7 @@ const clean = {
     note: str(t.note),
     due: /^\d{4}-\d{2}-\d{2}$/.test(t.due) ? t.due : '',
     repeat: t.repeat === true,
+    record: t.record === true, // the kid must send a voice recording
     done: t.done === true,
     created: Number(t.created) || 0,
     doneAt: Number(t.doneAt) || 0,
@@ -153,6 +155,7 @@ const clean = {
     label: str(t.label) || '(no description)',
     note: str(t.note),
     date: /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? t.date : today(),
+    recordingId: str(t.recordingId),
     created: Number(t.created) || Date.now(),
   }),
 };
@@ -647,6 +650,7 @@ function txDialog(kid, kind, existing) {
 }
 
 function deleteKid(kid) {
+  deleteRecordings(kid.id);
   runBatch([
     b => b.delete(itemRef('kids', kid.id)),
     ...(kid.loginUid ? [b => b.delete(loginRef(kid.loginUid))] : []),
@@ -1054,9 +1058,10 @@ function replaceAll(data) {
     if (k.loginUid && !keptLogins.has(k.loginUid)) ops.push(b => b.delete(loginRef(k.loginUid)));
   }
   for (const c of COLLS) {
-    const keep = new Set(data ? data[c].map(x => x.id) : []);
+    const list = data ? data[c] || [] : [];
+    const keep = new Set(list.map(x => x.id));
     for (const x of db[c]) if (!keep.has(x.id)) ops.push(b => b.delete(itemRef(c, x.id)));
-    if (data) for (const x of data[c]) ops.push(b => b.set(itemRef(c, x.id), withoutId(x)));
+    for (const x of list) ops.push(b => b.set(itemRef(c, x.id), withoutId(x)));
   }
   for (const r of db.requests) ops.push(b => b.delete(itemRef('requests', r.id)));
   ops.push(b => b.set(userDoc(), { rate: data ? data.rate : 10 }, { merge: true }));
@@ -1190,7 +1195,8 @@ function txRow(t) {
     h('span', { class: 'tx-icon ' + t.kind }, earn ? '⭐' : '🎁'),
     h('span', { class: 'tx-main' },
       h('span', { class: 'tx-label' }, t.label),
-      t.note && h('span', { class: 'tx-note' }, t.note)),
+      t.note && h('span', { class: 'tx-note' }, t.note),
+      t.recordingId && playButton(t.recordingId)),
     h('span', { class: 'tx-amt' },
       h('span', { class: 'tx-pts ' + t.kind }, (earn ? '+' : '−') + pts(t.points)),
       h('small', null, rupees(t.points))));
@@ -1257,6 +1263,7 @@ function approveRequest(req, points = req.points) {
   runBatch([
     b => b.set(itemRef('tx', txId), {
       kidId: req.kidId, kind: 'earn', label: req.label, points, note: req.note, date: req.date, created: Date.now(),
+      ...(req.recordingId && { recordingId: req.recordingId }),
     }),
     b => b.set(itemRef('requests', req.id), { status: 'approved', points, txId, decidedAt: Date.now() }, { merge: true }),
     ...(task && !task.repeat ? [b => b.set(itemRef('tasks', task.id), { done: true, doneAt: Date.now() }, { merge: true })] : []),
@@ -1273,6 +1280,7 @@ function approveAll(list) {
     return [
       b => b.set(itemRef('tx', txId), {
         kidId: req.kidId, kind: 'earn', label: req.label, points: req.points, note: req.note, date: req.date, created: now,
+        ...(req.recordingId && { recordingId: req.recordingId }),
       }),
       b => b.set(itemRef('requests', req.id), { status: 'approved', points: req.points, txId, decidedAt: now }, { merge: true }),
       ...(task && !task.repeat ? [b => b.set(itemRef('tasks', task.id), { done: true, doneAt: now }, { merge: true })] : []),
@@ -1282,8 +1290,10 @@ function approveAll(list) {
 }
 
 function declineRequest(req) {
-  setDoc(itemRef('requests', req.id), { status: 'declined', decidedAt: Date.now() }, { merge: true })
-    .catch(onSyncError);
+  runBatch([
+    b => b.set(itemRef('requests', req.id), { status: 'declined', decidedAt: Date.now() }, { merge: true }),
+    ...(req.recordingId ? [b => b.delete(itemRef('recordings', req.recordingId))] : []),
+  ]);
   toast('Request declined', '👎');
 }
 
@@ -1297,6 +1307,7 @@ function requestDialog(req) {
     body: [
       h('p', null, h('b', null, req.label)),
       req.note && h('p', { class: 'req-note' }, req.note),
+      req.recordingId && h('p', null, playButton(req.recordingId)),
       h('p', { class: 'muted small' }, `Done: ${fmtDate(req.date)}` +
         (req.points ? `. Usual points for this: ${req.points}.` : '. Choose how many points it earns.')),
       field('Points to give', h('div', { class: 'points-row' }, points,
@@ -1339,6 +1350,7 @@ function pendingCard(kid) {
       h('button', { class: 'req-main', onclick: () => requestDialog(r), title: 'Review and choose points' },
         h('b', null, (r.taskId ? '📋 ' : '✅ ') + r.label),
         h('small', { class: 'muted' }, [who(r), fmtDate(r.date), r.note].filter(Boolean).join(' · '))),
+      r.recordingId && playButton(r.recordingId),
       // With known points (a task or quick activity), one tap approves; otherwise the parent picks the points first.
       r.points > 0 && h('span', { class: 'tx-pts earn' }, '+' + pts(r.points)),
       r.points > 0
@@ -1375,6 +1387,8 @@ function taskDialog(kid, task) {
   const note = h('textarea', { maxlength: 200, rows: 2, placeholder: 'Details, like what "done" means (optional)' });
   const due = h('input', { type: 'date' });
   const repeat = h('input', { type: 'checkbox' });
+  const record = h('input', { type: 'checkbox' });
+  record.checked = !!(task && task.record);
   title.value = task ? task.title : '';
   points.value = task ? task.points : '';
   note.value = task ? task.note : '';
@@ -1405,6 +1419,7 @@ function taskDialog(kid, task) {
           }, `${p}`))))),
       field('Due by (optional)', due),
       h('label', { class: 'check solo' }, repeat, '🔁 Repeats: stays open after each approval (e.g. daily reading)'),
+      h('label', { class: 'check solo' }, record, '🎙️ Needs a voice recording (e.g. say a full Telugu sentence)'),
       field('Details (optional)', note),
       kidChecks.length > 1 && h('div', { class: 'field' },
         h('span', null, 'For'),
@@ -1421,7 +1436,7 @@ function taskDialog(kid, task) {
       const p = parseInt(points.value, 10);
       if (!t) return 'Write what the task is.';
       if (!(p >= 1 && p <= 1000)) return 'Points must be a whole number from 1 to 1000.';
-      const fields = { title: t, points: p, note: note.value.trim(), due: due.value || '', repeat: repeat.checked };
+      const fields = { title: t, points: p, note: note.value.trim(), due: due.value || '', repeat: repeat.checked, record: record.checked };
       if (task) {
         put('tasks', { ...task, ...fields });
         toast('Task saved', '✅');
@@ -1445,7 +1460,7 @@ function taskRow(t, actions) {
 }
 
 const taskText = (t, extra) => [
-  h('b', null, (t.repeat ? '🔁 ' : '') + t.title),
+  h('b', null, (t.repeat ? '🔁 ' : '') + (t.record ? '🎙️ ' : '') + t.title),
   h('small', { class: 'muted' }, [dueText(t), extra, t.note].filter(Boolean).join(' · ')),
 ];
 
@@ -1474,29 +1489,178 @@ function kidTasksCard(kid) {
     h('div', { class: 'req-list' }, list.map(t => taskRow(t, {
       main: h('span', { class: 'req-main' }, taskText(t)),
       end: taskWaiting(t) ? h('span', { class: 'muted small nowrap' }, '⏳ Waiting')
-        : h('button', { class: 'btn small buy', onclick: () => finishTaskDialog(kid, t) }, 'I did it!'),
+        : h('button', { class: 'btn small buy', onclick: () => finishTaskDialog(kid, t) }, t.record ? '🎙️ Record' : 'I did it!'),
     }))));
 }
 
 function finishTaskDialog(kid, t) {
   const date = h('input', { type: 'date', required: true, max: today(), value: today() });
-  const note = h('textarea', { maxlength: 200, rows: 2, placeholder: 'How did it go? (optional)' });
-  openDialog({
-    title: `Did you finish "${t.title}"?`,
+  const note = h('textarea', { maxlength: 200, rows: 2,
+    placeholder: t.record ? 'Write what you said (optional)' : 'How did it go? (optional)' });
+  const rec = t.record ? recorder() : null;
+  const dlg = openDialog({
+    title: t.record ? `🎙️ ${t.title}` : `Did you finish "${t.title}"?`,
     body: [
+      t.note && h('p', { class: 'req-note' }, t.note),
       h('p', { class: 'muted' }, `You get ${pts(t.points)} when a parent approves it.`),
+      rec && h('div', { class: 'field' }, h('span', null, 'Your recording'), rec.el),
       field('When', date),
-      field('Note for your parent', note),
+      field(t.record ? 'Write it down too' : 'Note for your parent', note),
     ],
     submit: 'Send to a parent 🙋',
-    onSubmit: () => {
-      put('requests', {
-        id: uid(), kidId: kid.id, taskId: t.id, label: t.title, points: Math.min(t.points, 1000),
-        note: note.value.trim(), date: date.value || today(), status: 'pending', created: Date.now(),
-      });
+    onSubmit: async () => {
+      const now = Date.now();
+      const ops = [];
+      let recordingId = '';
+      if (rec) {
+        if (rec.recording()) return 'Tap ⏹ Stop first.';
+        if (!rec.state.blob) return 'Record yourself first: tap 🎙️ Record.';
+        const data = await blobToDataUrl(rec.state.blob);
+        if (data.length > REC_MAX_CHARS) return 'That recording is too big. Please record a shorter one.';
+        recordingId = uid();
+        ops.push(b => b.set(itemRef('recordings', recordingId),
+          { kidId: kid.id, data, seconds: rec.state.seconds, created: now }));
+      }
+      ops.push(b => b.set(itemRef('requests', uid()), {
+        kidId: kid.id, taskId: t.id, label: t.title, points: Math.min(t.points, 1000),
+        note: note.value.trim(), date: date.value || today(), status: 'pending', created: now,
+        ...(recordingId && { recordingId }),
+      }));
+      runBatch(ops);
       toast('Sent! A parent will check it.', '🙋');
     },
   });
+  if (rec) dlg.addEventListener('close', rec.cancel);
+}
+
+// ---------- voice recordings
+// Kept in Firestore as data URLs, since Cloud Storage needs the paid Blaze plan. Short, low-bitrate
+// clips only: a Firestore document holds about 1 MB.
+
+const REC_MAX_SECONDS = 60;
+const REC_MAX_CHARS = 700000; // must match firestore.rules
+
+const blobToDataUrl = blob => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+
+function recorder() {
+  const status = h('p', { class: 'rec-status muted small' }, 'Tap record, then speak clearly.');
+  const player = h('audio', { controls: true, hidden: true, class: 'rec-player' });
+  const btn = h('button', { type: 'button', class: 'btn rec' }, '🎙️ Record');
+  const state = { blob: null, seconds: 0 };
+  let mr = null;
+  let stream = null;
+  let timer;
+  let started = 0;
+  const release = () => {
+    clearInterval(timer);
+    if (stream) stream.getTracks().forEach(tr => tr.stop());
+    stream = null;
+  };
+  async function start() {
+    if (!navigator.mediaDevices || !window.MediaRecorder) {
+      status.textContent = 'This browser cannot record sound. Try Chrome.';
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      status.textContent = 'Please allow the microphone, then tap record again.';
+      return;
+    }
+    const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus']
+      .find(x => MediaRecorder.isTypeSupported(x));
+    mr = new MediaRecorder(stream, { ...(type && { mimeType: type }), audioBitsPerSecond: 32000 });
+    const chunks = [];
+    mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    mr.onstop = () => {
+      release();
+      state.blob = new Blob(chunks, { type: mr.mimeType || type || 'audio/webm' });
+      state.seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
+      player.src = URL.createObjectURL(state.blob);
+      player.hidden = false;
+      btn.textContent = '🎙️ Record again';
+      btn.classList.remove('on');
+      status.textContent = `Recorded ${state.seconds} seconds. Listen to it, then send it or record again.`;
+    };
+    state.blob = null;
+    player.hidden = true;
+    mr.start();
+    started = Date.now();
+    btn.textContent = '⏹ Stop';
+    btn.classList.add('on');
+    const tick = () => {
+      const sec = Math.floor((Date.now() - started) / 1000);
+      status.textContent = `🔴 Recording… ${sec}s (up to ${REC_MAX_SECONDS}s)`;
+      if (sec >= REC_MAX_SECONDS && mr.state === 'recording') mr.stop();
+    };
+    tick();
+    timer = setInterval(tick, 250);
+  }
+  const recording = () => !!(mr && mr.state === 'recording');
+  btn.addEventListener('click', () => (recording() ? mr.stop() : start()));
+  return {
+    el: h('div', { class: 'recorder' }, btn, status, player),
+    state,
+    recording,
+    cancel: () => {
+      if (recording()) { mr.onstop = null; mr.stop(); }
+      release();
+    },
+  };
+}
+
+// Recordings load only when someone taps Listen.
+const recCache = new Map();
+let nowPlaying = null;
+async function playRecording(id, btn) {
+  if (nowPlaying && nowPlaying.id === id && !nowPlaying.audio.paused) {
+    nowPlaying.audio.pause();
+    return;
+  }
+  if (nowPlaying) nowPlaying.audio.pause();
+  try {
+    btn.classList.add('loading');
+    let url = recCache.get(id);
+    if (!url) {
+      const snap = await getDoc(itemRef('recordings', id));
+      if (!snap.exists()) throw new Error('Recording not found');
+      url = snap.data().data;
+      recCache.set(id, url);
+    }
+    const audio = new Audio(url);
+    nowPlaying = { id, audio };
+    await audio.play();
+  } catch (e) {
+    console.warn(e);
+    toast('Could not play this recording', '⚠️');
+  } finally {
+    btn.classList.remove('loading');
+  }
+}
+
+// A span, not a button: it sits inside rows that are buttons themselves.
+function playButton(id) {
+  const go = e => { e.preventDefault(); e.stopPropagation(); playRecording(id, e.currentTarget); };
+  return h('span', {
+    role: 'button', tabindex: 0, class: 'btn small play', title: 'Listen to the recording',
+    onclick: go,
+    onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') go(e); },
+  }, '▶ Listen');
+}
+
+async function deleteRecordings(kidId) {
+  try {
+    const ref = collection(userDoc(), 'recordings');
+    const snap = await getDocs(kidId ? query(ref, where('kidId', '==', kidId)) : ref);
+    if (snap.size) runBatch(snap.docs.map(d => b => b.delete(d.ref)));
+  } catch (e) {
+    onSyncError(e);
+  }
 }
 
 const REQUEST_DAYS = 14;
@@ -1544,10 +1708,17 @@ function logTaskCard(kid) {
       h('span', { class: 'req-main' },
         h('b', null, r.label),
         h('small', { class: 'muted' }, `${fmtDate(r.date)} · ${statusLabel[r.status]}`)),
+      r.recordingId && playButton(r.recordingId),
       r.status === 'approved' && h('span', { class: 'tx-pts earn' }, '+' + pts(r.points)),
       r.status === 'pending' && h('button', {
         class: 'btn small', title: 'Cancel this request',
-        onclick: () => { if (confirm(`Cancel "${r.label}"?`)) del('requests', r.id); },
+        onclick: () => {
+          if (!confirm(`Cancel "${r.label}"?`)) return;
+          runBatch([
+            b => b.delete(itemRef('requests', r.id)),
+            ...(r.recordingId ? [b => b.delete(itemRef('recordings', r.recordingId))] : []),
+          ]);
+        },
       }, 'Cancel'))))
       : h('p', { class: 'muted' }, 'Nothing yet. Finished a task? Tell a parent above!'))];
 }
@@ -1822,6 +1993,7 @@ function renderSettings() {
         onclick: () => {
           if (!confirm('Erase all kids, points, history and kid logins? This cannot be undone.')) return;
           replaceAll({ rate: 10, kids: [], tx: [], themes: [], ...defaultItems() });
+          deleteRecordings();
           location.hash = '#/';
         },
       }, 'Erase all data')));
@@ -2000,13 +2172,29 @@ function seededShuffle(list, seedStr) {
 }
 const dayNumber = () => Math.floor(Date.parse(today() + 'T00:00:00Z') / DAY);
 
-// Today's item for this kid: each kid goes through the list in their own shuffled order, one a day.
-function todaysItem(kid, act, items) {
-  const done = kidSessions(kid.id, act.id).find(x => x.date === today());
+// Rounds: one set of nuggets a day, and after finishing a set a kid can ask for more, up to MAX_ROUNDS.
+const MAX_ROUNDS = 5;
+const roundsKey = kid => `ewyl-rounds-${kid.id}-${today()}`;
+const answeredToday = (kid, act) => kidSessions(kid.id, act.id).filter(x => x.date === today())
+  .sort((a, b) => a.created - b.created);
+function roundsToday(kid) {
+  const asked = Number(localStorage.getItem(roundsKey(kid))) || 1;
+  const done = Math.max(0, ...DAILY.filter(a => !a.joke).map(a => answeredToday(kid, a).length));
+  return Math.min(MAX_ROUNDS, Math.max(1, asked, done));
+}
+
+// The nugget for one of today's rounds. Each kid goes through the list in their own shuffled order, never
+// repeating until they have seen everything; then the one seen longest ago comes back first.
+function nuggetFor(kid, act, items, round) {
+  const todays = answeredToday(kid, act);
+  const done = todays[round];
   const answered = done && items.find(i => i.id === done.item);
   if (answered) return { item: answered, done };
+  const last = new Map();
+  for (const x of kidSessions(kid.id, act.id)) last.set(x.item, Math.max(last.get(x.item) || 0, x.created));
   const order = seededShuffle(items, kid.id + '/' + act.id);
-  return { item: order[dayNumber() % order.length], done: null };
+  const fresh = order.find(i => !last.has(i.id));
+  return { item: fresh || [...order].sort((a, b) => last.get(a.id) - last.get(b.id))[0], done: null };
 }
 
 const triedToday = new Map();  // a parent trying the questions: nothing is saved
@@ -2030,7 +2218,7 @@ function answerNugget(kid, act, item, choice) {
   const right = choice === item.answer;
   if (right) celebrate();
   if (role !== 'kid') {
-    triedToday.set(`${kid.id}/${act.id}/${today()}`, choice);
+    triedToday.set(`${kid.id}/${act.id}/${item.id}`, choice);
     render();
     return;
   }
@@ -2048,15 +2236,16 @@ function answerNugget(kid, act, item, choice) {
   ]);
 }
 
-function nuggetBlock(kid, act) {
+function nuggetBlock(kid, act, rounds) {
   const items = itemsOf(act);
   const head = h('div', { class: 'nugget-head' }, h('span', null, `${act.icon} ${act.name}`));
   if (!items) return h('div', { class: 'nugget' }, head, h('p', { class: 'muted small' }, 'Loading…'));
   if (!items.length) return null;
-  const { item, done } = todaysItem(kid, act, items);
   const mine = role === 'kid';
 
   if (act.joke) {
+    const order = seededShuffle(items, kid.id + '/' + act.id);
+    const item = order[(dayNumber() * MAX_ROUNDS + rounds - 1) % order.length];
     const key = `${kid.id}/${item.id}/${today()}`;
     const shown = revealed.has(key);
     return h('div', { class: 'nugget joke' }, head,
@@ -2066,7 +2255,10 @@ function nuggetBlock(kid, act) {
       mine && h('button', { class: 'btn small ghost', onclick: () => sendJokeDialog(kid) }, '✉️ Send a parent your own joke'));
   }
 
-  const picked = done ? done.level : triedToday.get(`${kid.id}/${act.id}/${today()}`);
+  // Show this round's nugget: the next one if not answered yet, otherwise the latest answer.
+  const round = Math.min(answeredToday(kid, act).length, rounds - 1);
+  const { item, done } = nuggetFor(kid, act, items, round);
+  const picked = done ? done.level : triedToday.get(`${kid.id}/${act.id}/${item.id}`);
   const answered = picked !== undefined;
   const right = answered && picked === item.answer;
   head.append(answered && h('span', { class: 'nugget-done' }, right ? '✅' : '☑️'));
@@ -2091,22 +2283,32 @@ function nuggetBlock(kid, act) {
     act.askFirst && showText && h('p', { class: 'nugget-explain' }, item.text),
     answered && h('p', { class: 'nugget-result' },
       right ? '🎉 Right!' : `Good try! The answer is: ${item.choices[item.answer]}.`,
-      earned ? ` +${pts(earned)} sent to a parent.` : '',
-      right ? '' : ' A new one comes tomorrow.'));
+      earned ? ` +${pts(earned)} sent to a parent.` : ''));
 }
 
 // For kids on Home, and for everyone on the Learn page.
 function nuggetsCard(kid) {
   if (!DAILY.length) return null;
+  const mine = role === 'kid';
+  const rounds = roundsToday(kid);
   const quiz = DAILY.filter(a => !a.joke);
-  const doneN = quiz.filter(a => kidSessions(kid.id, a.id).some(x => x.date === today())).length;
+  const doneN = quiz.filter(a => answeredToday(kid, a).length >= rounds).length;
   const all = doneN === quiz.length;
+  const more = () => {
+    localStorage.setItem(roundsKey(kid), String(rounds + 1));
+    render();
+  };
   return h('section', { class: 'card nuggets' + (all ? ' all-done' : '') },
     h('div', { class: 'card-head' },
-      h('h2', null, "🌟 Today's nuggets"),
+      h('h2', null, rounds > 1 ? `🌟 Today's nuggets: round ${rounds}` : "🌟 Today's nuggets"),
       quiz.length > 0 && h('span', { class: 'nugget-count' }, all ? '🏅 All done!' : `${doneN} of ${quiz.length} done`)),
-    role !== 'kid' && h('p', { class: 'muted small' }, `What ${kid.name} sees today. Your answers here aren't saved.`),
-    DAILY.map(a => nuggetBlock(kid, a)));
+    !mine && h('p', { class: 'muted small' }, `What ${kid.name} sees now. Your answers here aren't saved.`),
+    DAILY.map(a => nuggetBlock(kid, a, rounds)),
+    mine && all && quiz.length > 0 && (rounds < MAX_ROUNDS
+      ? h('div', { class: 'nugget-more' },
+        h('p', null, 'Hungry for more? 🧠'),
+        h('button', { class: 'btn primary', onclick: more }, `➕ More nuggets (${MAX_ROUNDS - rounds} more today)`))
+      : h('p', { class: 'nugget-more muted' }, "🏆 You did every round today! New nuggets come tomorrow.")));
 }
 
 function collectionsCard(kid) {

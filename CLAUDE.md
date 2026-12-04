@@ -57,11 +57,13 @@ users/{ownerUid}/activities/{id}  { name, points, created }                 # qu
 users/{ownerUid}/rewards/{id}     { name, points, icon, notFor: [kidIds], created }   # the reward store
 users/{ownerUid}/tx/{id}          { kidId, kind: 'earn'|'spend', points, label, note, date: 'YYYY-MM-DD', created }
 users/{ownerUid}/themes/{id}      { text, created }                         # themes for AI ideas
-users/{ownerUid}/tasks/{id}       { kidId, title, points, note, due, repeat, done, created, doneAt }  # given by a parent
-users/{ownerUid}/requests/{id}    { kidId, taskId?, label, points, note, date, status: 'pending'|'approved'|'declined',
+users/{ownerUid}/tasks/{id}       { kidId, title, points, note, due, repeat, record, done, created, doneAt }  # given by a parent
+users/{ownerUid}/requests/{id}    { kidId, taskId?, recordingId?, label, points, note, date, status: 'pending'|'approved'|'declined',
                                     created, decidedAt, txId }              # work a kid says is done
 users/{ownerUid}/sessions/{id}    { kidId, activity, level, correct, wrong, points, seconds, item?, date, created }
                                   # a finished drill round or daily nugget answer (item = nugget id; level = chosen answer)
+users/{ownerUid}/recordings/{id}  { kidId, data: 'data:audio/...;base64,...', seconds, created }
+                                  # voice clip for a task (max 60 s, 32 kbps, <= 700,000 chars); tx/requests point to it
 kidLogins/{kid auth uid}          { ownerUid, kidId, username }             # links a kid login to its data
 ```
 
@@ -78,6 +80,10 @@ kidLogins/{kid auth uid}          { ownerUid, kidId, username }             # li
   while pending. Only parents approve: that writes an earn tx and marks the request approved (and a one-time
   task done) in one batch. Themes are parents only. Kids also create their own `sessions` (bounded ints) and
   read their own; points from learning still come only through a request a parent approves.
+- **Recordings** live in Firestore, not Cloud Storage: Storage needs the paid Blaze plan and the project is on
+  Spark. Not in `COLLS` (never listened to; fetched with getDoc on ▶ Listen) and not in backup files. Kids
+  create, read and delete their own; a request's `recordingId` must exist after the batch (`existsAfter`).
+  Declining or cancelling a request deletes its recording; approving copies `recordingId` to the tx.
 - `tasks` and `sessions` are in `COLLS` (backed up and restored); `requests` is not (cleared on restore/erase). Parents
   listen only to pending requests. A request's `points` of 0 means the kid left it for the parent to choose.
 
@@ -89,10 +95,13 @@ kidLogins/{kid auth uid}          { ownerUid, kidId, username }             # li
   to several kids). Kids tap "I did it!" on a task, or log other work in "✅ I did something!" (no points;
   a matching quick activity's points go along as a hint). Parents see a family-wide "Waiting for approval"
   card at the top of Home (Approve / Give points / decline / tap to change points); badges on kid tabs and
-  the Home nav show waiting counts. Kids see "My requests" with status for 14 days.
+  the Home nav show waiting counts. Kids see "My requests" with status for 14 days. A task can need a
+  🎙️ voice recording (e.g. a Telugu sentence): the kid records, plays back and sends; ▶ Listen in approvals
+  and History.
 - Learn: **🌟 Today's nuggets** (top of a kid's Home, and on the Learn tab): one science fact, word, history
-  story and trivia question a day per kid (own seeded shuffle, rotates by day), each with a question; a right
-  answer = 1 point (request), confetti. Joke of the day has no points; kids can send their own joke to a parent
+  story and trivia question per kid, question first (the kid looks the answer up; the text shows after), a right
+  answer = 1 point (request), confetti. Items follow each kid's seeded shuffle, next unseen first. After a full
+  set, ➕ More nuggets adds a round, up to `MAX_ROUNDS` (5) a day; rounds asked are kept in localStorage. Joke of the day has no points; kids can send their own joke to a parent
   (request with 0 points, parent chooses). 📚 collections of what each kid has read. **Piano sight reading**:
   1-minute rounds, tap keys for notes on treble/bass staff, 7 levels set per kid by a parent; points 1 for a
   round, +1 per 10 right over 20. 🔥 streak counts days with any session. Parents get "Approve all".

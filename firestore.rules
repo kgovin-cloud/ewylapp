@@ -70,6 +70,16 @@ service cloud.firestore {
       }
       // Rounds of learning activities (learn/ in the app). A kid's device saves each finished round;
       // the points still come only from a parent approving the matching request.
+      // Voice recordings a kid sends with a task, stored as a data URL (no Cloud Storage on the free plan).
+      // Kids create, play and delete (when cancelling) their own; parents can do anything.
+      match /recordings/{recId} {
+        allow read, delete: if isKidOf(ownerId) && resource.data.kidId == kidLink().kidId;
+        allow create: if isKidOf(ownerId) &&
+          request.resource.data.keys().hasOnly(['kidId', 'data', 'seconds', 'created']) &&
+          request.resource.data.kidId == kidLink().kidId &&
+          request.resource.data.data is string && request.resource.data.data.size() <= 700000 &&
+          request.resource.data.seconds is int && request.resource.data.seconds >= 0 && request.resource.data.seconds <= 120;
+      }
       match /sessions/{sessionId} {
         allow read: if isKidOf(ownerId) && resource.data.kidId == kidLink().kidId;
         allow create: if isKidOf(ownerId) &&
@@ -94,7 +104,11 @@ service cloud.firestore {
         allow read: if isKidOf(ownerId) && resource.data.kidId == kidLink().kidId;
         // For a task from a parent (taskId), the task must be this kid's and the points must be the task's.
         allow create: if isKidOf(ownerId) &&
-          request.resource.data.keys().hasOnly(['kidId', 'label', 'points', 'note', 'date', 'status', 'created', 'taskId']) &&
+          request.resource.data.keys().hasOnly(['kidId', 'label', 'points', 'note', 'date', 'status', 'created', 'taskId', 'recordingId']) &&
+          // A voice recording sent with it must exist once this write (usually a batch with it) is done.
+          (!('recordingId' in request.resource.data) || (
+            request.resource.data.recordingId is string &&
+            existsAfter(/databases/$(database)/documents/users/$(ownerId)/recordings/$(request.resource.data.recordingId)))) &&
           (!('taskId' in request.resource.data) || (
             request.resource.data.taskId is string &&
             get(/databases/$(database)/documents/users/$(ownerId)/tasks/$(request.resource.data.taskId)).data.kidId == kidLink().kidId &&
