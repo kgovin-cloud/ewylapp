@@ -68,6 +68,21 @@ service cloud.firestore {
       match /activities/{activityId} {
         allow read: if isKidOf(ownerId);
       }
+      // Rounds of learning activities (learn/ in the app). A kid's device saves each finished round;
+      // the points still come only from a parent approving the matching request.
+      match /sessions/{sessionId} {
+        allow read: if isKidOf(ownerId) && resource.data.kidId == kidLink().kidId;
+        allow create: if isKidOf(ownerId) &&
+          request.resource.data.keys().hasOnly(['kidId', 'activity', 'level', 'correct', 'wrong', 'points', 'seconds', 'date', 'created', 'item']) &&
+          (!('item' in request.resource.data) || (request.resource.data.item is string && request.resource.data.item.size() <= 60)) &&
+          request.resource.data.kidId == kidLink().kidId &&
+          request.resource.data.activity is string && request.resource.data.activity.size() <= 30 &&
+          request.resource.data.level is int && request.resource.data.level >= 0 && request.resource.data.level <= 100 &&
+          request.resource.data.correct is int && request.resource.data.correct >= 0 && request.resource.data.correct <= 1000 &&
+          request.resource.data.wrong is int && request.resource.data.wrong >= 0 && request.resource.data.wrong <= 1000 &&
+          request.resource.data.points is int && request.resource.data.points >= 0 && request.resource.data.points <= 1000 &&
+          request.resource.data.seconds is int && request.resource.data.seconds >= 0 && request.resource.data.seconds <= 3600;
+      }
       // Tasks a parent gives a kid. A kid can only read their own; they finish one by sending a request.
       match /tasks/{taskId} {
         allow read: if isKidOf(ownerId) && resource.data.kidId == kidLink().kidId;

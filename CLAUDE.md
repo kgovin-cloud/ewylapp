@@ -40,12 +40,19 @@ This repo uses **git**, not Perforce. The global CLAUDE.md rule about Perforce d
 - `sw.js`: service worker. App files network-first with offline fallback; SDK files cache-first.
   Bump `CACHE` when the list of cached files changes.
 - `manifest.webmanifest` and `icons/` (180/192/512 PNG, gold star on indigo).
+- `learn/`: built-in learning activities, loaded on demand. `learn/index.js` is the registry (its header
+  comment documents the module contract). Two kinds: `daily` nuggets (`facts.js`, `words.js`,
+  `history.js`, `trivia.js`, `jokes.js`, each exporting `ITEMS`) and timed `drill`s (`piano.js`, exporting
+  `start(el, ctx)`). The app shell in `app.js` does the shared parts: Learn tab, timer, saving sessions,
+  streaks, levels, approvals. A new activity = one module + one registry entry + its path in `sw.js` SHELL.
+  Item ids must never change (sessions record them); add new items at the end.
 
 ## Data model (Firestore)
 
 ```
 users/{ownerUid}                  { rate, members: [parent emails], ownerEmail }
-users/{ownerUid}/kids/{id}        { name, emoji, birthYear, interests, goalId, username, loginUid, created }
+users/{ownerUid}/kids/{id}        { name, emoji, birthYear, interests, goalId, username, loginUid, created,
+                                    learn: { [activityId]: { level } } }
 users/{ownerUid}/activities/{id}  { name, points, created }                 # quick picks for awarding
 users/{ownerUid}/rewards/{id}     { name, points, icon, notFor: [kidIds], created }   # the reward store
 users/{ownerUid}/tx/{id}          { kidId, kind: 'earn'|'spend', points, label, note, date: 'YYYY-MM-DD', created }
@@ -53,6 +60,8 @@ users/{ownerUid}/themes/{id}      { text, created }                         # th
 users/{ownerUid}/tasks/{id}       { kidId, title, points, note, due, repeat, done, created, doneAt }  # given by a parent
 users/{ownerUid}/requests/{id}    { kidId, taskId?, label, points, note, date, status: 'pending'|'approved'|'declined',
                                     created, decidedAt, txId }              # work a kid says is done
+users/{ownerUid}/sessions/{id}    { kidId, activity, level, correct, wrong, points, seconds, item?, date, created }
+                                  # a finished drill round or daily nugget answer (item = nugget id; level = chosen answer)
 kidLogins/{kid auth uid}          { ownerUid, kidId, username }             # links a kid login to its data
 ```
 
@@ -67,19 +76,26 @@ kidLogins/{kid auth uid}          { ownerUid, kidId, username }             # li
   `kidId`), rewards and activities, and can update only `goalId` on their kid doc. Kids create pending
   requests for themselves (points 0-1000; for a task, its points must equal the task's) and delete their own
   while pending. Only parents approve: that writes an earn tx and marks the request approved (and a one-time
-  task done) in one batch. Themes are parents only.
-- `tasks` is in `COLLS` (backed up and restored); `requests` is not (cleared on restore/erase). Parents
+  task done) in one batch. Themes are parents only. Kids also create their own `sessions` (bounded ints) and
+  read their own; points from learning still come only through a request a parent approves.
+- `tasks` and `sessions` are in `COLLS` (backed up and restored); `requests` is not (cleared on restore/erase). Parents
   listen only to pending requests. A request's `points` of 0 means the kid left it for the parent to choose.
 
 ## Features
 
 - Header: rate badge, sync pill (Synced/Saving/Offline). Kid switcher with balances (parents). Bottom nav:
-  Home, Rewards, History, Settings ("Me" for kids).
+  Home, Rewards, Learn, History, Settings ("Me" for kids).
 - Tasks and approvals: parents give a kid a task with points (optional due date, details, 🔁 repeat, can send
   to several kids). Kids tap "I did it!" on a task, or log other work in "✅ I did something!" (no points;
   a matching quick activity's points go along as a hint). Parents see a family-wide "Waiting for approval"
   card at the top of Home (Approve / Give points / decline / tap to change points); badges on kid tabs and
   the Home nav show waiting counts. Kids see "My requests" with status for 14 days.
+- Learn: **🌟 Today's nuggets** (top of a kid's Home, and on the Learn tab): one science fact, word, history
+  story and trivia question a day per kid (own seeded shuffle, rotates by day), each with a question; a right
+  answer = 1 point (request), confetti. Joke of the day has no points; kids can send their own joke to a parent
+  (request with 0 points, parent chooses). 📚 collections of what each kid has read. **Piano sight reading**:
+  1-minute rounds, tap keys for notes on treble/bass staff, 7 levels set per kid by a parent; points 1 for a
+  round, +1 per 10 right over 20. 🔥 streak counts days with any session. Parents get "Approve all".
 - Home: wallet card (balance, ₹, this month, goal progress), inline Award form for parents (suggestions from
   quick activities and past entries, presets, note, date), "What you can get" card (affordable rewards for this
   kid plus "Next up"), recent activity.

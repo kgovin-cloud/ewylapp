@@ -404,7 +404,7 @@ input.points-input { width: 80px; flex-shrink: 0; text-align: center; font-weigh
 
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .field > span { font-size: 0.7rem; color: #475569; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
-input:not([type="checkbox"]):not([type="file"]), textarea {
+input:not([type="checkbox"]):not([type="file"]), textarea, select {
   width: 100%;
   padding: 9px 11px;
   border: 1px solid #cbd5e1;
@@ -443,7 +443,7 @@ dialog p { font-size: 0.85rem; margin: 0 0 12px; }
   left: 50%;
   z-index: 20;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
   width: 100%;
   max-width: 480px;
@@ -685,3 +685,97 @@ textarea { resize: vertical; margin-bottom: 12px; font-family: inherit; }
 .check.solo { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; font-size: 0.85rem; }
 .card.pending.empty { background: #fff; border-color: var(--line, #e2e8f0); }
 .card.pending.empty h2 { color: #64748b; }
+
+/* ---------- Learn: activity cards and the timed practice screen */
+
+.learn-top { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 10px; }
+.learn-top h2 { margin: 0 0 2px; }
+.learn-top p { margin: 0; }
+.learn-icon { font-size: 2.2rem; line-height: 1; }
+.learn-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
+.learn-stat { display: flex; flex-direction: column; align-items: center; padding: 8px 4px; border-radius: 12px; background: #f8fafc; }
+.learn-stat b { font-size: 1.25rem; }
+.learn-stat small { color: var(--muted); font-size: 0.7rem; text-align: center; }
+.learn-stats.big .learn-stat b { font-size: 1.8rem; }
+.learn-nudge { border-color: #c7d2fe; background: #eef2ff; }
+.learn-nudge.done { border-color: #bbf7d0; background: #f0fdf4; }
+.learn-go { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn.wide { display: block; text-align: center; }
+
+.drill { overflow: hidden; }
+.drill-bar { display: flex; align-items: center; gap: 12px; font-weight: 800; margin-bottom: 6px; }
+.drill-bar .drill-time { margin-right: auto; font-size: 1.1rem; }
+.drill .bar { margin-bottom: 10px; background: #e2e8f0; }
+.drill .bar-fill { transition: width 0.2s linear; background: var(--primary); }
+.drill-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.drill-points { font-size: 2rem; font-weight: 900; color: var(--earn, #16a34a); text-align: center; margin: 4px 0; }
+.clef-name { text-align: center; font-size: 0.75rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.piano-feedback { min-height: 1.4em; text-align: center; font-weight: 700; color: #b91c1c; }
+
+/* Staff */
+.staff { display: block; width: 100%; max-width: 340px; margin: 0 auto; }
+.staff-line { stroke: #334155; stroke-width: 1.4; }
+.note-head { fill: #0f172a; }
+.stem { stroke: #0f172a; stroke-width: 1.8; }
+.clef { fill: #0f172a; font-family: "Noto Music", "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", serif; }
+
+/* Keyboard: white keys share the width; black keys sit on top. */
+.keys { position: relative; display: flex; height: 160px; margin-top: 6px; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+.key { -webkit-tap-highlight-color: transparent; cursor: pointer; padding: 0; }
+.key.white {
+  position: relative; flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center;
+  padding-bottom: 8px; background: #fff; border: 1px solid #94a3b8; border-radius: 0 0 7px 7px; margin-right: -1px;
+  color: #475569; font-weight: 800; font-size: 0.8rem;
+}
+.key.black { position: absolute; top: 0; height: 58%; transform: translateX(-50%); z-index: 1; background: #1e293b; border: 0; border-radius: 0 0 5px 5px; }
+.kb-box:not(.names) .key-name { visibility: hidden; }
+.key.white.middle-c::before { content: ''; position: absolute; bottom: 28px; left: 50%; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--primary); }
+.key.white.right { background: #bbf7d0; }
+.key.white.wrong { background: #fecaca; }
+.key.black.wrong { background: #dc2626; }
+.key.white.show { background: #86efac; box-shadow: inset 0 0 0 3px #16a34a; }
+
+@media (min-width: 900px) {
+  main.page-learn { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  main.page-learn > .learn-head, main.page-learn > .drill { grid-column: 1 / -1; }
+  .drill { max-width: 760px; width: 100%; justify-self: center; }
+  .keys { height: 200px; }
+}
+
+/* ---------- Today's nuggets */
+
+.nuggets { border-color: #fde68a; background: linear-gradient(180deg, #fffbeb, #fff 140px); }
+.nuggets.all-done { border-color: #bbf7d0; background: linear-gradient(180deg, #f0fdf4, #fff 140px); }
+.nugget-count { font-size: 0.75rem; font-weight: 800; color: #92400e; white-space: nowrap; }
+.nuggets.all-done .nugget-count { color: var(--earn); }
+.nugget { padding: 12px 0; border-top: 1px solid #f1f5f9; }
+.nugget:first-of-type { border-top: 0; }
+.nugget-head { display: flex; justify-content: space-between; font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--primary); margin-bottom: 6px; }
+.nugget-body { display: flex; gap: 10px; align-items: flex-start; }
+.nugget-body p, .collected p { margin: 0; line-height: 1.45; }
+.nugget-emoji { font-size: 1.9rem; line-height: 1; }
+.nugget-title { display: block; font-size: 1.1rem; margin-bottom: 2px; }
+.nugget-q { margin: 10px 0 6px; font-weight: 700; font-size: 0.9rem; }
+.nugget-choices { display: flex; flex-direction: column; gap: 6px; }
+.btn.choice { text-align: left; width: 100%; padding: 9px 12px; font-weight: 600; }
+.btn.choice:disabled { opacity: 1; cursor: default; color: var(--muted); }
+.btn.choice.right { background: var(--earn-bg); border-color: var(--earn); color: #065f46; font-weight: 800; }
+.btn.choice.wrong { background: #fee2e2; border-color: #fca5a5; color: #991b1b; }
+.nugget-result { margin: 8px 0 0; font-weight: 700; font-size: 0.85rem; }
+.nugget.answered .nugget-result { color: #065f46; }
+.joke-setup { margin: 0 0 6px; font-weight: 700; }
+.joke-punch { margin: 0 0 8px; font-size: 1.05rem; color: #7c3aed; font-weight: 800; animation: pop 0.35s ease-out; }
+.nugget.joke .btn { margin: 0 6px 6px 0; }
+.btn.ghost { background: transparent; border-style: dashed; }
+.collection-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.collection { display: flex; flex-direction: column; }
+.collected { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid #f1f5f9; }
+.collected:first-child { border-top: 0; }
+@keyframes pop { from { transform: scale(0.7); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* Celebration */
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 100; overflow: hidden; }
+.confetti span { position: absolute; top: -40px; font-size: 1.5rem; animation: fall linear forwards; }
+@keyframes fall { to { transform: translateY(110vh) rotate(540deg); } }
+.nugget-q.first { margin: 2px 0 0; font-size: 1rem; }
+.nugget-explain { margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; background: #f8fafc; font-size: 0.88rem; line-height: 1.45; }

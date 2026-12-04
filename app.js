@@ -10,6 +10,7 @@ import {
   query, where, getDocs, arrayUnion, arrayRemove,
 } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js';
 import * as config from './firebase-config.js';
+import { LEARN, learnById } from './learn/index.js';
 
 const { firebaseConfig } = config;
 // Optional reCAPTCHA Enterprise site key for Firebase App Check, which protects the AI calls.
@@ -29,7 +30,7 @@ const AI_MODEL = 'gemini-4-hydrogen';
 //   kidLogins/{kid's auth uid}        { ownerUid, kidId, username }   links a kid's login to their data
 // Parents sign in with Google. Kids sign in with a username and password that a parent creates;
 // Firebase needs an email, so the username becomes username@KID_DOMAIN behind the scenes.
-const COLLS = ['kids', 'activities', 'rewards', 'tx', 'themes', 'tasks'];
+const COLLS = ['kids', 'activities', 'rewards', 'tx', 'themes', 'tasks', 'sessions'];
 const KID_DOMAIN = '@kids.ewylapp.web.app';
 const DAY = 24 * 60 * 60 * 1000;
 const PRESETS = [1, 2, 5, 10, 20, 50];
@@ -89,10 +90,30 @@ function toast(msg, icon = '✨') {
 const str = v => (typeof v === 'string' ? v : v == null ? '' : String(v)).trim();
 const whole = v => Math.max(1, Math.round(Math.abs(Number(v)) || 1));
 
+// Per-kid settings for learning activities: { [activity id]: { level } }, set by a parent.
+function cleanLearn(v) {
+  const out = {};
+  if (v && typeof v === 'object') {
+    for (const [id, set] of Object.entries(v)) {
+      if (set && typeof set === 'object') out[id] = { level: Math.max(0, Math.round(Number(set.level)) || 0) };
+    }
+  }
+  return out;
+}
+const count = v => Math.max(0, Math.round(Number(v)) || 0);
+
 const clean = {
+  // One finished round of a learning activity (learn/), saved by the kid's device.
+  sessions: x => ({
+    id: str(x.id) || uid(), kidId: str(x.kidId), activity: str(x.activity), level: count(x.level),
+    correct: count(x.correct), wrong: count(x.wrong), points: count(x.points), seconds: count(x.seconds),
+    item: str(x.item), // daily nuggets: which item; `level` then holds the chosen answer
+    date: /^\d{4}-\d{2}-\d{2}$/.test(x.date) ? x.date : today(), created: Number(x.created) || 0,
+  }),
   kids: k => ({ id: str(k.id) || uid(), name: str(k.name) || '(no name)', emoji: str(k.emoji) || '🙂',
     birthYear: Number(k.birthYear) > 1900 ? Math.round(Number(k.birthYear)) : 0, interests: str(k.interests),
-    goalId: str(k.goalId), username: str(k.username), loginUid: str(k.loginUid), created: Number(k.created) || 0 }),
+    goalId: str(k.goalId), username: str(k.username), loginUid: str(k.loginUid), created: Number(k.created) || 0,
+    learn: cleanLearn(k.learn) }),
   themes: t => ({ id: str(t.id) || uid(), text: str(t.text) || '(empty)', created: Number(t.created) || 0 }),
   requests: r => ({
     id: str(r.id) || uid(),
@@ -158,7 +179,7 @@ function defaultItems() {
 }
 
 const emptyDb = () => ({
-  rate: 10, members: [], ownerEmail: '', kids: [], activities: [], rewards: [], tx: [], themes: [], tasks: [], requests: [],
+  rate: 10, members: [], ownerEmail: '', kids: [], activities: [], rewards: [], tx: [], themes: [], tasks: [], sessions: [], requests: [],
 });
 
 // ---------- Firebase
@@ -264,7 +285,7 @@ function stopSync() {
 function startSync(owner, kidId) {
   stopSync();
   ownerUid = owner;
-  const colls = kidId ? ['kids', 'rewards', 'tx', 'activities', 'tasks', 'requests'] : [...COLLS, 'requests'];
+  const colls = kidId ? ['kids', 'rewards', 'tx', 'activities', 'tasks', 'sessions', 'requests'] : [...COLLS, 'requests'];
   const waiting = new Set(['settings', ...colls]);
   const arrived = key => {
     waiting.delete(key);
@@ -292,6 +313,7 @@ function startSync(owner, kidId) {
     if (!waiting.has(c) && !snap.docChanges().length) return updateChrome();
     db[c] = snap.docs.map(d => clean[c]({ ...d.data(), id: d.id }));
     if (c === 'requests') db[c].sort((a, b) => b.created - a.created);
+    else if (c === 'sessions') db[c].sort((a, b) => b.created - a.created);
     else if (c !== 'tx') db[c].sort((a, b) => a.created - b.created);
     arrived(c);
   }, onSyncError));
@@ -307,6 +329,7 @@ function startSync(owner, kidId) {
     listen('activities', collection(userDoc(), 'activities'));
     listen('requests', query(collection(userDoc(), 'requests'), where('kidId', '==', kidId)));
     listen('tasks', query(collection(userDoc(), 'tasks'), where('kidId', '==', kidId)));
+    listen('sessions', query(collection(userDoc(), 'sessions'), where('kidId', '==', kidId)));
   } else {
     for (const c of COLLS) listen(c, collection(userDoc(), c));
     // Parents only need the requests still waiting for a decision.
@@ -629,6 +652,7 @@ function deleteKid(kid) {
     ...(kid.loginUid ? [b => b.delete(loginRef(kid.loginUid))] : []),
     ...kidTx(kid.id).map(t => b => b.delete(itemRef('tx', t.id))),
     ...db.tasks.filter(t => t.kidId === kid.id).map(t => b => b.delete(itemRef('tasks', t.id))),
+    ...db.sessions.filter(x => x.kidId === kid.id).map(x => b => b.delete(itemRef('sessions', x.id))),
     ...waitingFor(kid.id).map(r => b => b.delete(itemRef('requests', r.id))),
   ]);
 }
@@ -1241,6 +1265,22 @@ function approveRequest(req, points = req.points) {
   toast(`+${pts(points)} for ${kid ? kid.name : 'kid'}`, '✅');
 }
 
+function approveAll(list) {
+  const now = Date.now();
+  runBatch(list.flatMap(req => {
+    const txId = uid();
+    const task = req.taskId && db.tasks.find(t => t.id === req.taskId);
+    return [
+      b => b.set(itemRef('tx', txId), {
+        kidId: req.kidId, kind: 'earn', label: req.label, points: req.points, note: req.note, date: req.date, created: now,
+      }),
+      b => b.set(itemRef('requests', req.id), { status: 'approved', points: req.points, txId, decidedAt: now }, { merge: true }),
+      ...(task && !task.repeat ? [b => b.set(itemRef('tasks', task.id), { done: true, doneAt: now }, { merge: true })] : []),
+    ];
+  }));
+  toast(`Approved ${list.length}: +${pts(list.reduce((n, r) => n + r.points, 0))}`, '✅');
+}
+
 function declineRequest(req) {
   setDoc(itemRef('requests', req.id), { status: 'declined', decidedAt: Date.now() }, { merge: true })
     .catch(onSyncError);
@@ -1284,8 +1324,17 @@ function pendingCard(kid) {
     const k = db.kids.find(x => x.id === r.kidId);
     return db.kids.length > 1 && k ? `${k.emoji} ${k.name}` : '';
   };
+  const ready = list.filter(r => r.points > 0);
   return h('section', { class: 'card pending' + (list.length ? '' : ' empty') },
-    h('h2', null, list.length ? `🙋 Done, waiting for your approval (${list.length})` : '🙋 Waiting for approval'),
+    h('div', { class: 'card-head' },
+      h('h2', null, list.length ? `🙋 Done, waiting for your approval (${list.length})` : '🙋 Waiting for approval'),
+      ready.length > 1 && h('button', {
+        class: 'btn small buy',
+        onclick: () => {
+          const total = ready.reduce((n, r) => n + r.points, 0);
+          if (confirm(`Approve ${ready.length} items for ${pts(total)} in total?`)) approveAll(ready);
+        },
+      }, `Approve all (${ready.length})`)),
     list.length ? h('div', { class: 'req-list' }, list.map(r => h('div', { class: 'req' },
       h('button', { class: 'req-main', onclick: () => requestDialog(r), title: 'Review and choose points' },
         h('b', null, (r.taskId ? '📋 ' : '✅ ') + r.label),
@@ -1553,7 +1602,7 @@ function renderHome() {
 
   // Two wrappers: on phones they dissolve into one column (CSS order); on wide screens they are two columns.
   const side = h('div', { class: 'col-side' },
-    mine ? [kidTasksCard(kid), logTaskCard(kid)] : [pendingCard(kid), parentTasksCard(kid), awardCard(kid)]);
+    mine ? [nuggetsCard(kid), learnNudge(kid), kidTasksCard(kid), logTaskCard(kid)] : [pendingCard(kid), parentTasksCard(kid), awardCard(kid)]);
   const mainCol = h('div', { class: 'col-main' });
   app.append(mainCol, side);
   mainCol.append(
@@ -1781,15 +1830,476 @@ function renderSettings() {
 // ---------- routing
 
 let lastRoute = null;
+// ---------- learning activities (the activities themselves live in learn/)
+
+const DRILLS = LEARN.filter(a => a.kind !== 'daily');
+const DAILY = LEARN.filter(a => a.kind === 'daily');
+const kidLevel = (kid, act) => Math.min(act.levels.length - 1, (kid.learn[act.id] || {}).level || 0);
+const kidSessions = (kidId, actId) => db.sessions.filter(x => x.kidId === kidId && (!actId || x.activity === actId));
+const daysAgo = n => { const d = new Date(); d.setDate(d.getDate() - n); return localIso(d); };
+const practicedToday = kidId => kidSessions(kidId).some(x => x.date === today());
+
+// Days in a row with at least one round of any activity, counting today or, if not yet, from yesterday.
+function streak(kidId) {
+  const days = new Set(kidSessions(kidId).map(x => x.date));
+  let i = days.has(today()) ? 0 : 1;
+  let n = 0;
+  while (days.has(daysAgo(i))) { n++; i++; }
+  return n;
+}
+
+const hintKey = (kid, act) => `ewyl-hints-${kid.id}-${act.id}`;
+const hintsOn = (kid, act) => {
+  const v = localStorage.getItem(hintKey(kid, act));
+  return v ? v === 'on' : kidLevel(kid, act) <= (act.hintsUpTo ?? -1);
+};
+const soundOn = () => localStorage.getItem('ewyl-sound') !== 'off';
+
+let audioCtx;
+function unlockAudio() {
+  if (!soundOn()) return;
+  try {
+    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.resume();
+  } catch { /* no sound on this device */ }
+}
+function playNote(m) {
+  if (!soundOn()) return;
+  try {
+    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = 440 * 2 ** ((m - 69) / 12);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.35, t + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + 0.95);
+  } catch { /* no sound on this device */ }
+}
+
+function setLevel(kid, act, level) {
+  patch('kids', kid.id, { learn: { [act.id]: { level } } });
+  toast(`${kid.name}: ${act.name}, level ${level + 1}`, act.icon);
+}
+
+const stat = (label, value) => h('div', { class: 'learn-stat' }, h('b', null, value), h('small', null, label));
+
+function learnCard(kid, act) {
+  const lvl = kidLevel(kid, act);
+  const list = kidSessions(kid.id, act.id);
+  const best = list.filter(x => x.level === lvl).reduce((m, x) => Math.max(m, x.correct), 0);
+  const week = list.filter(x => x.date >= daysAgo(6)).length;
+  const level = isParent()
+    ? field(`Level for ${kid.name}`, h('select', { onchange: e => setLevel(kid, act, Number(e.target.value)) },
+      act.levels.map((name, i) => {
+        const o = h('option', { value: i }, `${i + 1}. ${name}`);
+        o.selected = i === lvl;
+        return o;
+      })))
+    : h('p', { class: 'small' }, h('b', null, `Level ${lvl + 1}: `), act.levels[lvl]);
+  return h('section', { class: 'card learn-card' },
+    h('div', { class: 'learn-top' },
+      h('span', { class: 'learn-icon' }, act.icon),
+      h('div', null, h('h2', null, act.name), h('p', { class: 'muted small' }, act.blurb))),
+    h('div', { class: 'learn-stats' },
+      stat('Today', list.filter(x => x.date === today()).length),
+      stat('This week', week),
+      stat(`Best (level ${lvl + 1})`, best)),
+    level,
+    h('p', { class: 'muted small' }, `${act.seconds} seconds a round. ${act.pointsText}`),
+    h('a', { class: 'btn primary wide', href: `#/learn/${act.id}` }, role === 'kid' ? 'Start ▶' : 'Try it ▶'));
+}
+
+function renderLearn(id) {
+  const kid = currentKid();
+  if (!kid) return renderNoKids();
+  const act = id && learnById(id);
+  if (act) return act.kind === 'daily' ? renderCollection(kid, act) : renderDrill(kid, act);
+  const mine = role === 'kid';
+  const st = streak(kid.id);
+  app.append(
+    h('section', { class: 'card learn-head' },
+      h('h2', null, mine ? '🎓 Learn and earn' : `🎓 ${kid.name}'s learning`),
+      h('p', { class: 'muted small' }, st
+        ? `🔥 ${st}-day streak${practicedToday(kid.id) ? '' : mine ? '. Practice today to keep it going!' : ' (not practiced yet today)'}`
+        : mine ? 'Practice every day to build a 🔥 streak.' : `${kid.name} has no practice streak yet.`),
+      !mine && h('p', { class: 'muted small' }, 'Rounds a kid finishes are sent to you for approval, like tasks.')),
+    nuggetsCard(kid),
+    collectionsCard(kid),
+    DRILLS.map(a => learnCard(kid, a)),
+    !mine && recentSessions(kid));
+}
+
+function recentSessions(kid) {
+  const list = kidSessions(kid.id).slice(0, 10);
+  if (!list.length) return null;
+  return h('section', { class: 'card' },
+    h('h2', null, 'Recent rounds'),
+    h('div', { class: 'req-list' }, list.map(x => {
+      const act = learnById(x.activity);
+      return h('div', { class: 'req' },
+        h('span', { class: 'req-main' },
+          h('b', null, `${act ? act.icon + ' ' + act.name : x.activity}`),
+          h('small', { class: 'muted' }, `${fmtDate(x.date)} · level ${x.level + 1} · ${x.correct} right, ${x.wrong} wrong`)),
+        h('span', { class: 'tx-pts earn' }, '+' + pts(x.points)));
+    })));
+}
+
+// Kid's Home: a nudge to practice, with their streak.
+function learnNudge(kid) {
+  if (!DRILLS.length) return null;
+  const done = practicedToday(kid.id);
+  const st = streak(kid.id);
+  return h('section', { class: 'card learn-nudge' + (done ? ' done' : '') },
+    h('h2', null, done ? `🔥 ${st}-day streak! Nice work today.` : st ? `🔥 Keep your ${st}-day streak going!` : '🎓 Practice time!'),
+    h('p', { class: 'muted small' }, done ? 'Another round earns more points.' : 'A one-minute round earns points.'),
+    h('div', { class: 'learn-go' }, DRILLS.map(a =>
+      h('a', { class: 'btn primary', href: `#/learn/${a.id}` }, `${a.icon} ${a.name}`))));
+}
+
+// ---------- daily nuggets: one science fact, word, history story and joke a day
+
+// Item lists load on first use; the page redraws when they arrive.
+const learnMods = {};
+function itemsOf(act) {
+  const m = learnMods[act.id];
+  if (m) return m.ITEMS || [];
+  if (m === undefined) {
+    learnMods[act.id] = null;
+    act.load().then(mod => { learnMods[act.id] = mod; render(); })
+      .catch(e => { console.warn('Could not load', act.id, e); delete learnMods[act.id]; });
+  }
+  return null;
+}
+
+function hashStr(str) {
+  let x = 2166136261;
+  for (const c of str) x = Math.imul(x ^ c.codePointAt(0), 16777619);
+  return x >>> 0;
+}
+// The same order every time for a given seed (mulberry32), so every device shows a kid the same item.
+function seededShuffle(list, seedStr) {
+  let seed = hashStr(seedStr);
+  const rnd = () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+const dayNumber = () => Math.floor(Date.parse(today() + 'T00:00:00Z') / DAY);
+
+// Today's item for this kid: each kid goes through the list in their own shuffled order, one a day.
+function todaysItem(kid, act, items) {
+  const done = kidSessions(kid.id, act.id).find(x => x.date === today());
+  const answered = done && items.find(i => i.id === done.item);
+  if (answered) return { item: answered, done };
+  const order = seededShuffle(items, kid.id + '/' + act.id);
+  return { item: order[dayNumber() % order.length], done: null };
+}
+
+const triedToday = new Map();  // a parent trying the questions: nothing is saved
+const revealed = new Set();    // jokes whose punchline is showing
+
+function celebrate() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const box = h('div', { class: 'confetti', 'aria-hidden': 'true' });
+  const bits = ['🎉', '⭐', '✨', '🌟', '🎊'];
+  for (let i = 0; i < 26; i++) {
+    box.append(h('span', {
+      style: `left:${Math.random() * 100}%;animation-delay:${(Math.random() * 0.4).toFixed(2)}s;` +
+        `animation-duration:${(1.2 + Math.random()).toFixed(2)}s`,
+    }, bits[i % bits.length]));
+  }
+  document.body.append(box);
+  setTimeout(() => box.remove(), 2800);
+}
+
+function answerNugget(kid, act, item, choice) {
+  const right = choice === item.answer;
+  if (right) celebrate();
+  if (role !== 'kid') {
+    triedToday.set(`${kid.id}/${act.id}/${today()}`, choice);
+    render();
+    return;
+  }
+  const points = act.points({ correct: right ? 1 : 0 });
+  const now = Date.now();
+  runBatch([
+    b => b.set(itemRef('sessions', uid()), {
+      kidId: kid.id, activity: act.id, level: choice, correct: right ? 1 : 0, wrong: right ? 0 : 1,
+      points, seconds: 0, item: item.id, date: today(), created: now,
+    }),
+    ...(points > 0 ? [b => b.set(itemRef('requests', uid()), {
+      kidId: kid.id, label: `${act.icon} ${act.name}: ${right ? 'right answer' : 'answered'}`.slice(0, 80), points,
+      note: ((item.title ? `${item.title}: ` : '') + item.q).slice(0, 200), date: today(), status: 'pending', created: now,
+    })] : []),
+  ]);
+}
+
+function nuggetBlock(kid, act) {
+  const items = itemsOf(act);
+  const head = h('div', { class: 'nugget-head' }, h('span', null, `${act.icon} ${act.name}`));
+  if (!items) return h('div', { class: 'nugget' }, head, h('p', { class: 'muted small' }, 'Loading…'));
+  if (!items.length) return null;
+  const { item, done } = todaysItem(kid, act, items);
+  const mine = role === 'kid';
+
+  if (act.joke) {
+    const key = `${kid.id}/${item.id}/${today()}`;
+    const shown = revealed.has(key);
+    return h('div', { class: 'nugget joke' }, head,
+      h('p', { class: 'joke-setup' }, item.setup),
+      shown ? h('p', { class: 'joke-punch' }, item.punch)
+        : h('button', { class: 'btn small', onclick: () => { revealed.add(key); render(); } }, 'Tell me! 😄'),
+      mine && h('button', { class: 'btn small ghost', onclick: () => sendJokeDialog(kid) }, '✉️ Send a parent your own joke'));
+  }
+
+  const picked = done ? done.level : triedToday.get(`${kid.id}/${act.id}/${today()}`);
+  const answered = picked !== undefined;
+  const right = answered && picked === item.answer;
+  head.append(answered && h('span', { class: 'nugget-done' }, right ? '✅' : '☑️'));
+  const earned = answered && mine ? act.points({ correct: right ? 1 : 0 }) : 0;
+  const showText = !act.askFirst || answered;
+  return h('div', { class: 'nugget' + (answered ? ' answered' : '') }, head,
+    h('div', { class: 'nugget-body' },
+      h('span', { class: 'nugget-emoji' }, item.emoji),
+      h('div', null,
+        item.title && h('b', { class: 'nugget-title' }, item.title),
+        act.askFirst ? h('p', { class: 'nugget-q first' }, item.q) : h('p', null, item.text))),
+    !act.askFirst && h('p', { class: 'nugget-q' }, item.q),
+    h('div', { class: 'nugget-choices' }, item.choices.map((c, i) => h('button', {
+      type: 'button',
+      class: 'btn choice' + (answered && i === item.answer ? ' right' : '') + (answered && i === picked && !right ? ' wrong' : ''),
+      disabled: answered,
+      onclick: () => answerNugget(kid, act, item, i),
+    }, c))),
+    act.askFirst && showText && h('p', { class: 'nugget-explain' }, item.text),
+    answered && h('p', { class: 'nugget-result' },
+      right ? '🎉 Right!' : `Good try! The answer is: ${item.choices[item.answer]}.`,
+      earned ? ` +${pts(earned)} sent to a parent.` : '',
+      right ? '' : ' A new one comes tomorrow.'));
+}
+
+// For kids on Home, and for everyone on the Learn page.
+function nuggetsCard(kid) {
+  if (!DAILY.length) return null;
+  const quiz = DAILY.filter(a => !a.joke);
+  const doneN = quiz.filter(a => kidSessions(kid.id, a.id).some(x => x.date === today())).length;
+  const all = doneN === quiz.length;
+  return h('section', { class: 'card nuggets' + (all ? ' all-done' : '') },
+    h('div', { class: 'card-head' },
+      h('h2', null, "🌟 Today's nuggets"),
+      quiz.length > 0 && h('span', { class: 'nugget-count' }, all ? '🏅 All done!' : `${doneN} of ${quiz.length} done`)),
+    role !== 'kid' && h('p', { class: 'muted small' }, `What ${kid.name} sees today. Your answers here aren't saved.`),
+    DAILY.map(a => nuggetBlock(kid, a)));
+}
+
+function collectionsCard(kid) {
+  const quiz = DAILY.filter(a => !a.joke);
+  if (!quiz.length) return null;
+  return h('section', { class: 'card' },
+    h('h2', null, role === 'kid' ? '📚 My collection' : `📚 ${kid.name}'s collection`),
+    h('div', { class: 'collection-links' }, quiz.map(a => {
+      const n = new Set(kidSessions(kid.id, a.id).map(x => x.item)).size;
+      return h('a', { class: 'btn', href: `#/learn/${a.id}` }, `${a.icon} ${a.collection || a.name} (${n})`);
+    })));
+}
+
+// Everything a kid has learned from one kind of nugget, newest first.
+function renderCollection(kid, act) {
+  const items = itemsOf(act);
+  const seen = [];
+  const ids = new Set();
+  for (const x of kidSessions(kid.id, act.id)) {
+    if (ids.has(x.item)) continue;
+    ids.add(x.item);
+    const it = items && items.find(i => i.id === x.item);
+    if (it) seen.push({ it, x });
+  }
+  app.append(h('section', { class: 'card' },
+    h('div', { class: 'card-head' },
+      h('h2', null, `${act.icon} ${act.collection || act.name}`),
+      h('a', { class: 'link', href: '#/learn' }, '← Learn')),
+    !items ? h('p', { class: 'muted' }, 'Loading…')
+      : seen.length ? h('div', { class: 'collection' }, seen.map(({ it, x }) => h('div', { class: 'collected' },
+        h('span', { class: 'nugget-emoji' }, it.emoji),
+        h('div', null,
+          it.title && h('b', { class: 'nugget-title' }, it.title),
+          h('p', null, it.text),
+          h('small', { class: 'muted' }, `${fmtDate(x.date)} · ${x.correct ? '✅ answered right' : 'answered'}`)))))
+        : h('p', { class: 'muted' }, 'Nothing yet. Answer today\'s question on Home to start your collection!')));
+}
+
+function sendJokeDialog(kid) {
+  const joke = h('textarea', { maxlength: 200, rows: 3, required: true, placeholder: 'Why did the… ?' });
+  openDialog({
+    title: '😂 Send a joke',
+    body: [
+      h('p', { class: 'muted' }, 'Make a parent laugh! They might give you points for a good one.'),
+      field('Your joke', joke),
+    ],
+    submit: 'Send ✉️',
+    onSubmit: () => {
+      const text = joke.value.trim();
+      if (!text) return 'Write your joke first.';
+      put('requests', {
+        id: uid(), kidId: kid.id, label: '😂 A joke for you', points: 0, note: text,
+        date: today(), status: 'pending', created: Date.now(),
+      });
+      toast('Joke sent! 😂', '✉️');
+    },
+  });
+}
+
+// The practice screen stays the same element across redraws, so data updates don't interrupt a round.
+let drill = null;
+function stopDrill() {
+  if (drill) drill.stop();
+  drill = null;
+}
+
+function renderDrill(kid, act) {
+  const route = location.hash.slice(1);
+  if (drill && drill.route === route && drill.kidId === kid.id) {
+    app.append(drill.el);
+    return;
+  }
+  stopDrill();
+  const el = h('section', { class: 'card drill' });
+  const me = { route, kidId: kid.id, el, stop: () => {} };
+  drill = me;
+  app.append(el);
+  const level = kidLevel(kid, act);
+  const mine = role === 'kid';
+  const modP = act.load();
+  modP.catch(() => {}); // reported when Start is pressed
+
+  function ready() {
+    me.stop = () => {};
+    const hints = h('input', { type: 'checkbox' });
+    hints.checked = hintsOn(kid, act);
+    hints.addEventListener('change', () => localStorage.setItem(hintKey(kid, act), hints.checked ? 'on' : 'off'));
+    const sound = h('input', { type: 'checkbox' });
+    sound.checked = soundOn();
+    sound.addEventListener('change', () => localStorage.setItem('ewyl-sound', sound.checked ? 'on' : 'off'));
+    const err = h('p', { class: 'error', hidden: true });
+    el.replaceChildren(
+      h('h2', null, `${act.icon} ${act.name}`),
+      h('p', null, h('b', null, `Level ${level + 1}: `), act.levels[level]),
+      h('p', { class: 'muted' }, `You have ${act.seconds} seconds. Get as many right as you can!`),
+      h('p', { class: 'muted small' }, act.pointsText),
+      !mine && h('p', { class: 'muted small' }, `Parents can try it; only ${kid.name}'s own rounds are saved.`),
+      act.hintLabel && h('label', { class: 'check solo' }, hints, act.hintLabel),
+      h('label', { class: 'check solo' }, sound, 'Sound'),
+      err,
+      h('div', { class: 'drill-actions' },
+        h('a', { class: 'btn', href: '#/learn' }, 'Back'),
+        h('button', {
+          class: 'btn primary', onclick: async () => {
+            unlockAudio(); // browsers only allow sound that starts from a tap
+            try {
+              run(await modP, hints.checked);
+            } catch (e) {
+              console.error(e);
+              err.textContent = 'Could not load this activity. Check your internet connection and try again.';
+              err.hidden = false;
+            }
+          },
+        }, 'Start ▶')));
+  }
+
+  function run(mod, hints) {
+    let correct = 0;
+    let wrong = 0;
+    const started = Date.now();
+    const ms = act.seconds * 1000;
+    const time = h('span', { class: 'drill-time' });
+    const right = h('span', { class: 'drill-right' }, '✅ 0');
+    const bad = h('span', { class: 'drill-wrong' }, '❌ 0');
+    const fill = h('div', { class: 'bar-fill' });
+    const area = h('div', { class: 'drill-area' });
+    el.replaceChildren(
+      h('div', { class: 'drill-bar' }, time, right, bad,
+        h('button', { class: 'btn small', onclick: () => { if (confirm('Stop this round? It won\'t count.')) quit(); } }, 'Stop')),
+      h('div', { class: 'bar' }, fill),
+      area);
+    const stopMod = mod.start(area, {
+      level, hints, h, play: playNote,
+      right: () => { correct++; right.textContent = '✅ ' + correct; },
+      wrong: () => { wrong++; bad.textContent = '❌ ' + wrong; },
+    }) || (() => {});
+    const tick = () => {
+      const left = Math.max(0, ms - (Date.now() - started));
+      time.textContent = `⏱ ${Math.ceil(left / 1000)}s`;
+      fill.style.width = `${(left / ms) * 100}%`;
+      if (!left) finish();
+    };
+    const iv = setInterval(tick, 200);
+    tick();
+    const end = () => { clearInterval(iv); stopMod(); };
+    me.stop = end;
+    function quit() { end(); ready(); }
+    function finish() {
+      end();
+      const points = act.points({ correct, wrong });
+      const total = correct + wrong;
+      const acc = total ? Math.round((correct / total) * 100) : 0;
+      let sent = '';
+      if (mine && total > 0) {
+        const now = Date.now();
+        const sessionId = uid();
+        runBatch([
+          b => b.set(itemRef('sessions', sessionId), {
+            kidId: kid.id, activity: act.id, level, correct, wrong, points, seconds: act.seconds, date: today(), created: now,
+          }),
+          ...(points > 0 ? [b => b.set(itemRef('requests', uid()), {
+            kidId: kid.id, label: `${act.icon} ${act.name}`.slice(0, 80), points,
+            note: `Level ${level + 1} · ${correct} right, ${wrong} wrong`, date: today(), status: 'pending', created: now,
+          })] : []),
+        ]);
+        sent = points > 0 ? `Sent to a parent for ${pts(points)}. 🙋` : 'Get at least one right to earn a point.';
+      }
+      const moveUp = acc >= 90 && correct >= 25 && level < act.levels.length - 1;
+      if (correct >= 20 || moveUp) celebrate();
+      el.replaceChildren(
+        h('h2', null, correct >= 20 ? '🎉 Great round!' : correct >= 10 ? '👏 Well done!' : '💪 Keep practicing!'),
+        h('div', { class: 'learn-stats big' }, stat('Right', correct), stat('Wrong', wrong), stat('Accuracy', acc + '%')),
+        mine && h('p', { class: 'drill-points' }, points > 0 ? `+${pts(points)}` : ''),
+        sent && h('p', { class: 'muted' }, sent),
+        moveUp && h('p', { class: 'goal-done' }, mine
+          ? `You're ready for level ${level + 2}! Ask a parent to move you up. 🚀`
+          : `Ready for level ${level + 2}? You can change the level on the Learn page.`),
+        h('div', { class: 'drill-actions' },
+          h('a', { class: 'btn', href: '#/learn' }, 'Done'),
+          h('button', { class: 'btn primary', onclick: ready }, 'Go again ▶')));
+    }
+  }
+
+  ready();
+}
+
 function render() {
   const route = location.hash.slice(1) || '/';
+  if (drill && drill.route !== route) stopDrill();
   const [, page, id] = route.split('/');
   if (page === 'kid') { // old links: #/kid/{id}
     if (id) selectedKidId = decodeURIComponent(id);
     location.replace('#/');
     return;
   }
-  const tab = ['rewards', 'history', 'settings'].includes(page) ? page : 'home';
+  const tab = ['rewards', 'learn', 'history', 'settings'].includes(page) ? page : 'home';
 
   // Redraws replace the page, so keep what is being typed and where the cursor is.
   const sameRoute = route === lastRoute;
@@ -1815,6 +2325,7 @@ function render() {
   if (loading) return renderMessage(h('p', { class: 'muted' }, 'Loading…'));
   if (!user) return renderSignIn();
   if (tab === 'rewards') renderRewards();
+  else if (tab === 'learn') renderLearn(id && decodeURIComponent(id));
   else if (tab === 'history') renderHistory();
   else if (tab === 'settings') renderSettings();
   else renderHome();

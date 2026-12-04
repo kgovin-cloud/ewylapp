@@ -1,6 +1,6 @@
 // App files: network first, so updates show up as soon as you're online; cached copy when offline.
 // Firebase SDK files: cache first, since each version's URL never changes.
-const CACHE = 'ewyl-v3';
+const CACHE = 'ewyl-v6';
 const SDK_PREFIX = 'https://www.gstatic.com/firebasejs/';
 const SHELL = [
   './',
@@ -8,6 +8,13 @@ const SHELL = [
   'styles.css',
   'app.js',
   'firebase-config.js',
+  'learn/index.js',
+  'learn/piano.js',
+  'learn/facts.js',
+  'learn/words.js',
+  'learn/history.js',
+  'learn/jokes.js',
+  'learn/trivia.js',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',
