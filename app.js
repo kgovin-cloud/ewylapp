@@ -2074,11 +2074,14 @@ function nuggetBlock(kid, act) {
   const showText = !act.askFirst || answered;
   return h('div', { class: 'nugget' + (answered ? ' answered' : '') }, head,
     h('div', { class: 'nugget-body' },
-      h('span', { class: 'nugget-emoji' }, item.emoji),
+      // The item's own emoji can give the answer away (🐘 for "enormous"), so it waits until after answering.
+      h('span', { class: 'nugget-emoji' }, act.askFirst && !answered ? '🤔' : item.emoji),
       h('div', null,
         item.title && h('b', { class: 'nugget-title' }, item.title),
         act.askFirst ? h('p', { class: 'nugget-q first' }, item.q) : h('p', null, item.text))),
     !act.askFirst && h('p', { class: 'nugget-q' }, item.q),
+    act.askFirst && !answered && h('p', { class: 'nugget-hint' },
+      '🔎 Not sure? Look it up in a book, search online or ask someone, then pick your answer. You get one try!'),
     h('div', { class: 'nugget-choices' }, item.choices.map((c, i) => h('button', {
       type: 'button',
       class: 'btn choice' + (answered && i === item.answer ? ' right' : '') + (answered && i === picked && !right ? ' wrong' : ''),

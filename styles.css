@@ -779,3 +779,4 @@ textarea { resize: vertical; margin-bottom: 12px; font-family: inherit; }
 @keyframes fall { to { transform: translateY(110vh) rotate(540deg); } }
 .nugget-q.first { margin: 2px 0 0; font-size: 1rem; }
 .nugget-explain { margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; background: #f8fafc; font-size: 0.88rem; line-height: 1.45; }
+.nugget-hint { margin: 8px 0 6px; font-size: 0.78rem; color: #92400e; }

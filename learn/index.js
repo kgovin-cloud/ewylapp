@@ -20,6 +20,7 @@
 
 const nugget = (id, name, icon, collection, load) => ({
   id, kind: 'daily', name, icon, collection, load,
+  askFirst: true, // the kid finds the answer themselves; `text` is shown only after they answer
   points: ({ correct }) => (correct ? 1 : 0),
 });
 
@@ -27,8 +28,7 @@ export const LEARN = [
   nugget('facts', 'Science fact', '🔬', 'My science facts', () => import('./facts.js')),
   nugget('words', 'Word of the day', '📖', 'My words', () => import('./words.js')),
   nugget('history', 'From history', '🏛️', 'My history stories', () => import('./history.js')),
-  // Trivia: question first, explanation after.
-  { ...nugget('trivia', 'Trivia', '❓', 'My trivia', () => import('./trivia.js')), askFirst: true },
+  nugget('trivia', 'Trivia', '❓', 'My trivia', () => import('./trivia.js')),
   { id: 'jokes', kind: 'daily', joke: true, name: 'Joke of the day', icon: '😂', load: () => import('./jokes.js') },
   {
     id: 'piano',
