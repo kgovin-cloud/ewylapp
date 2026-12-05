@@ -734,6 +734,12 @@ textarea { resize: vertical; margin-bottom: 12px; font-family: inherit; }
 .key.white.wrong { background: #fecaca; }
 .key.black.wrong { background: #dc2626; }
 .key.white.show { background: #86efac; box-shadow: inset 0 0 0 3px #16a34a; }
+/* Grand staff, and keyboards across several octaves (wide ones scroll sideways) */
+.staff.grand { max-width: 300px; max-height: 40vh; }
+.keys-scroll { overflow-x: auto; overscroll-behavior-x: contain; margin-top: 6px; padding-bottom: 4px; }
+.keys-scroll .keys { margin-top: 0; }
+.key .oct { position: absolute; bottom: 26px; left: 0; right: 0; text-align: center; font-size: 0.62rem; font-weight: 700; color: #94a3b8; }
+.keys.octaves .key.white.middle-c::before { bottom: 44px; }
 
 @media (min-width: 900px) {
   main.page-learn { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }

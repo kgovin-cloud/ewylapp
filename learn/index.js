@@ -46,6 +46,9 @@ export const LEARN = [
       'Bass clef: whole staff',
       'Both clefs: whole staff',
       'Both clefs: with ledger lines',
+      'Grand staff: C3 to C5, two octaves round middle C',
+      'Grand staff: both whole staffs (F2 to G5)',
+      'Grand staff: four octaves with ledger lines (C2 to C6)',
     ],
     hintLabel: 'Show letter names on the keys',
     hintsUpTo: 2, // hints start on for levels 0-2

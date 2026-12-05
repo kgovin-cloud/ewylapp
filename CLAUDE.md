@@ -103,7 +103,7 @@ kidLogins/{kid auth uid}          { ownerUid, kidId, username }             # li
   answer = 1 point (request), confetti. Items follow each kid's seeded shuffle, next unseen first. After a full
   set, ➕ More nuggets adds a round, up to `MAX_ROUNDS` (5) a day; rounds asked are kept in localStorage. Joke of the day has no points; kids can send their own joke to a parent
   (request with 0 points, parent chooses). 📚 collections of what each kid has read. **Piano sight reading**:
-  1-minute rounds, tap keys for notes on treble/bass staff, 7 levels set per kid by a parent; points 1 for a
+  1-minute rounds, tap keys for notes on treble, bass or grand staff, 10 levels set per kid by a parent (levels 8-10: grand staff, one keyboard over 2-4 octaves; over 15 white keys it scrolls sideways and answers on click, not touch-down); points 1 for a
   round, +1 per 10 right over 20. 🔥 streak counts days with any session. Parents get "Approve all".
 - Home: wallet card (balance, ₹, this month, goal progress), inline Award form for parents (suggestions from
   quick activities and past entries, presets, note, date), "What you can get" card (affordable rewards for this
